@@ -1,4 +1,4 @@
-use crate::registry::RuntimeKind;
+use runtime_core::RuntimeKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PoolKey {

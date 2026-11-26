@@ -7,6 +7,7 @@ edition = "2024"
 hex = "0.4"
 sha2 = "0.11"
 thiserror = "2.0"
+runtime-core.workspace = true
 
 [lints]
 workspace = true

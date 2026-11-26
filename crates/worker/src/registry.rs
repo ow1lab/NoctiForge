@@ -1,11 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use runtime_core::Runtime;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RuntimeKind {
-    Wasm,
-}
+use runtime_core::{Runtime, RuntimeKind};
 
 #[derive(Default)]
 pub struct RuntimeRegistry {
