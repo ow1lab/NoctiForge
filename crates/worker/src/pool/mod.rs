@@ -6,7 +6,7 @@ use color_eyre::Result;
 
 use std::{collections::HashMap, sync::Arc};
 
-use runtime::{Instance, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+use runtime_core::{Instance, RuntimeConfig, RuntimeError, runtime::InvokeResult};
 use tokio::{
     sync::{Mutex, Semaphore},
     time::Instant,

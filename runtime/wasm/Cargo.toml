@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 async-trait = "0.1.92"
-runtime = { path = "../runtime" }
+runtime-core.workspace = true
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
 wasmtime = "50.0.2"

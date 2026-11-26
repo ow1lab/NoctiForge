@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use runtime::Runtime;
+use runtime_core::Runtime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeKind {
@@ -33,7 +33,7 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use runtime::{Instance, Runtime, RuntimeConfig, RuntimeError};
+    use runtime_core::{Instance, Runtime, RuntimeConfig, RuntimeError};
 
     use super::{RuntimeKind, RuntimeRegistry};
 

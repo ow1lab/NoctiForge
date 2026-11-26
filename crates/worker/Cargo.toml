@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 color-eyre = "0.6"
-runtime = { path = "../../runtime/runtime/" }
+runtime-core.workspace = true
 tokio = { version = "1.54", features = ["sync", "time"] }
 tracing = "0.1.44"
 

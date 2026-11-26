@@ -1026,7 +1026,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtime"
+name = "runtime-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -1038,7 +1038,7 @@ name = "runtime-wasm"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "runtime",
+ "runtime-core",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1963,7 +1963,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "color-eyre",
- "runtime",
+ "runtime-core",
  "tokio",
  "tracing",
 ]
