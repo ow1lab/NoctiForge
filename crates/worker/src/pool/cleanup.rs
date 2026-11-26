@@ -51,7 +51,7 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use runtime::{Instance, RuntimeError, runtime::InvokeResult};
+    use runtime_core::{Instance, RuntimeError, runtime::InvokeResult};
     use tokio::{
         sync::{Mutex, Semaphore},
         time::Instant,
