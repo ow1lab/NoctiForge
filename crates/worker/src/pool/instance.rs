@@ -1,4 +1,4 @@
-use runtime::Instance;
+use runtime_core::Instance;
 use tokio::time::Instant;
 
 pub struct IdleInstance {

@@ -51,17 +51,14 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use runtime::{Instance, RuntimeError, runtime::InvokeResult};
+    use runtime_core::{Instance, RuntimeError, RuntimeKind, runtime::InvokeResult};
     use tokio::{
         sync::{Mutex, Semaphore},
         time::Instant,
     };
 
     use super::super::{IdleInstance, PoolKey, WorkerPool};
-    use crate::{
-        config::PoolConfig,
-        registry::{RuntimeKind, RuntimeRegistry},
-    };
+    use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
     struct TrackedInstance {
         stops: Arc<AtomicUsize>,

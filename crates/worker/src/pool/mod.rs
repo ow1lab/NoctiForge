@@ -6,7 +6,7 @@ use color_eyre::Result;
 
 use std::{collections::HashMap, sync::Arc};
 
-use runtime::{Instance, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+use runtime_core::{Instance, RuntimeConfig, RuntimeError, runtime::InvokeResult};
 use tokio::{
     sync::{Mutex, Semaphore},
     time::Instant,
@@ -112,16 +112,15 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use runtime::{Instance, Runtime, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+    use runtime_core::{
+        Instance, Runtime, RuntimeConfig, RuntimeError, RuntimeKind, runtime::InvokeResult,
+    };
     use tokio::{
         sync::{Mutex, Semaphore},
         time::Instant,
     };
 
-    use crate::{
-        config::PoolConfig,
-        registry::{RuntimeKind, RuntimeRegistry},
-    };
+    use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
     use super::{IdleInstance, PoolKey, WorkerPool};
 

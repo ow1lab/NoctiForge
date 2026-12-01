@@ -1,0 +1,14 @@
+use async_trait::async_trait;
+use bytes::Bytes;
+
+use crate::{ArtifactError, digest::Digest, manifest::ArtifactManifest};
+
+#[async_trait]
+pub trait ArtifactRepository: Send + Sync {
+    async fn put_blob(&self, content: Bytes) -> Result<Digest, ArtifactError>;
+    async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError>;
+    async fn exist_blob(&self, digest: &Digest) -> Result<bool, ArtifactError>;
+
+    async fn put_manifest(&self, manifest: ArtifactManifest) -> Result<Digest, ArtifactError>;
+    async fn get_manifest(&self, digest: &Digest) -> Result<ArtifactManifest, ArtifactError>;
+}

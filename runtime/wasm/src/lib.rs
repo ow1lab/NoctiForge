@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use runtime::{Instance, Runtime, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+use runtime_core::{Instance, Runtime, RuntimeConfig, RuntimeError, runtime::InvokeResult};
 use wasmtime::{Engine, Module, Store};
 
 const ENTRYPOINT_EXPORT: &str = "run";

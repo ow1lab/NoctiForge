@@ -1,0 +1,19 @@
+[package]
+name = "filesystem"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+artifact-core.workspace = true
+async-trait = "0.1"
+bytes = "1.12"
+serde = "1.0"
+serde_yaml = "0.9"
+tokio = { version = "1.54", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

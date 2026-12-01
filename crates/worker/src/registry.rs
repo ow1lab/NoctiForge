@@ -1,11 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use runtime::Runtime;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RuntimeKind {
-    Wasm,
-}
+use runtime_core::{Runtime, RuntimeKind};
 
 #[derive(Default)]
 pub struct RuntimeRegistry {
@@ -33,7 +28,7 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use runtime::{Instance, Runtime, RuntimeConfig, RuntimeError};
+    use runtime_core::{Instance, Runtime, RuntimeConfig, RuntimeError};
 
     use super::{RuntimeKind, RuntimeRegistry};
 

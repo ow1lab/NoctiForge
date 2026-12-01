@@ -1,6 +1,10 @@
 [workspace]
-members = ["crates/worker","runtime/runtime", "runtime/runtime-wasm"]
+members = ["artifact/*","crates/worker","runtime/*" ]
 resolver = "3"
+
+[workspace.dependencies]
+runtime-core = { path = "runtime/core" }
+artifact-core = { path = "artifact/core" }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }   # UM, ACTUALLY
