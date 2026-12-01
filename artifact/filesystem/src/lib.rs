@@ -22,6 +22,10 @@ impl ArtifactRepository for FilesystemRepository {
         let digest = Digest::new(&content);
         let file_path = self.blob_filepath(&digest);
 
+        if file_path.exists() {
+            return Ok(digest);
+        }
+
         if let Some(directory) = file_path.parent() {
             fs::create_dir_all(directory).await?;
         }
@@ -43,10 +47,33 @@ impl ArtifactRepository for FilesystemRepository {
         Ok(Bytes::from(content))
     }
 
+    async fn exist_blob(&self, digest: &Digest) -> Result<bool, ArtifactError> {
+        let (prefix, suffix) = split_digest(digest);
+        let file_path = self.blob_path().join(prefix).join(suffix);
+        Ok(file_path.exists())
+    }
+
+    /// Serializes `manifest` as YAML and stores it under the digest of those YAML bytes.
+    /// Storing the same manifest again returns the same digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArtifactError::Yaml`] if serialization fails, or
+    /// [`ArtifactError::Io`] if the manifest directory cannot be created or
+    /// the file cannot be written.
     async fn put_manifest(&self, manifest: ArtifactManifest) -> Result<Digest, ArtifactError> {
+        // TODO: Validate also the size and other things
+        if !self.exist_blob(&manifest.main.digest).await? {
+            return Err(ArtifactError::NotFound(manifest.main.digest));
+        }
+
         let content = serde_yaml::to_string(&manifest)?;
         let digest = Digest::new(content.as_bytes());
         let file_path = self.manifest_filepath(&digest);
+
+        if file_path.exists() {
+            return Ok(digest);
+        }
 
         if let Some(directory) = file_path.parent() {
             fs::create_dir_all(directory).await?;
@@ -115,6 +142,19 @@ fn split_digest(digest: &Digest) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use artifact_core::manifest::{Descriptor, RuntimeSpec};
+
+    fn manifest_for(digest: Digest, size: u64) -> ArtifactManifest {
+        ArtifactManifest {
+            schema_version: 1,
+            main: Descriptor {
+                digest,
+                size,
+                media_type: "application/wasm".to_owned(),
+            },
+            runtime: RuntimeSpec::Wasm,
+        }
+    }
 
     #[tokio::test]
     async fn blob_round_trip_and_layout() {
@@ -159,11 +199,9 @@ mod tests {
         let repository = FilesystemRepository::new(dir.path().to_path_buf())
             .await
             .unwrap();
-        // Manifest fields are private in artifact-core; deserialize a valid example.
-        let manifest: ArtifactManifest = serde_yaml::from_str(
-            "schema_version: 1\nruntime: Wasm\nentrypoint: main\nlayers: []\n",
-        )
-        .unwrap();
+        let blob = Bytes::from_static(b"wasm module");
+        let blob_digest = repository.put_blob(blob.clone()).await.unwrap();
+        let manifest = manifest_for(blob_digest, blob.len() as u64);
         let serialized = serde_yaml::to_string(&manifest).unwrap();
 
         let digest = repository.put_manifest(manifest).await.unwrap();
@@ -180,6 +218,88 @@ mod tests {
         let loaded = reopened.get_manifest(&digest).await.unwrap();
         assert_eq!(serde_yaml::to_string(&loaded).unwrap(), serialized);
         assert_eq!(reopened.put_manifest(loaded).await.unwrap(), digest);
+    }
+
+    #[tokio::test]
+    async fn exist_blob_reflects_stored_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let content = Bytes::from_static(b"blob existence");
+        let digest = Digest::new(&content);
+
+        assert!(!repository.exist_blob(&digest).await.unwrap());
+        assert_eq!(repository.put_blob(content).await.unwrap(), digest);
+        assert!(repository.exist_blob(&digest).await.unwrap());
+        fs::remove_file(repository.blob_filepath(&digest))
+            .await
+            .unwrap();
+        assert!(!repository.exist_blob(&digest).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn putting_existing_blob_does_not_overwrite_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let content = Bytes::from_static(b"original blob");
+        let digest = repository.put_blob(content.clone()).await.unwrap();
+        fs::write(repository.blob_filepath(&digest), b"replacement")
+            .await
+            .unwrap();
+
+        assert_eq!(repository.put_blob(content).await.unwrap(), digest);
+        assert_eq!(
+            repository.get_blob(&digest).await.unwrap(),
+            b"replacement"[..]
+        );
+    }
+
+    #[tokio::test]
+    async fn manifest_requires_its_main_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let missing = Digest::new(b"missing main blob");
+        let manifest = manifest_for(missing, 17);
+        let digest = Digest::new(serde_yaml::to_string(&manifest).unwrap().as_bytes());
+
+        assert!(matches!(
+            repository.put_manifest(manifest).await,
+            Err(ArtifactError::NotFound(d)) if d == missing
+        ));
+        assert!(!repository.manifest_filepath(&digest).exists());
+    }
+
+    #[tokio::test]
+    async fn putting_existing_manifest_does_not_overwrite_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let blob_digest = repository
+            .put_blob(Bytes::from_static(b"module"))
+            .await
+            .unwrap();
+        let manifest = manifest_for(blob_digest, 6);
+        let digest = repository
+            .put_manifest(manifest_for(blob_digest, 6))
+            .await
+            .unwrap();
+        fs::write(repository.manifest_filepath(&digest), b"replacement")
+            .await
+            .unwrap();
+
+        assert_eq!(repository.put_manifest(manifest).await.unwrap(), digest);
+        assert_eq!(
+            fs::read(repository.manifest_filepath(&digest))
+                .await
+                .unwrap(),
+            b"replacement"
+        );
     }
 
     #[tokio::test]

@@ -5,15 +5,22 @@ use super::digest::Digest;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Descriptor {
-    digest: Digest,
-    size: u64,
-    media_type: String,
+    pub digest: Digest,
+    pub size: u64,
+    pub media_type: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactManifest {
-    schema_version: u32,
-    runtime: RuntimeKind,
-    entrypoint: String,
-    layers: Vec<Descriptor>,
+    pub schema_version: u32,
+    pub main: Descriptor,
+
+    #[serde(flatten)]
+    pub runtime: RuntimeSpec,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "runtime", rename_all = "lowercase")]
+pub enum RuntimeSpec {
+    Wasm,
 }
