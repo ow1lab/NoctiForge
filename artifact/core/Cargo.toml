@@ -4,10 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+async-trait = "0.1"
+bytes = "1.12"
 hex = "0.4"
+runtime-core.workspace = true
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml = "0.9"
 sha2 = "0.11"
 thiserror = "2.0"
-runtime-core.workspace = true
 
 [lints]
 workspace = true

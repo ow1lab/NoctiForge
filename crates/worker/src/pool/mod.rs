@@ -112,16 +112,15 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use runtime_core::{Instance, Runtime, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+    use runtime_core::{
+        Instance, Runtime, RuntimeConfig, RuntimeError, RuntimeKind, runtime::InvokeResult,
+    };
     use tokio::{
         sync::{Mutex, Semaphore},
         time::Instant,
     };
 
-    use crate::{
-        config::PoolConfig,
-        registry::{RuntimeKind, RuntimeRegistry},
-    };
+    use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
     use super::{IdleInstance, PoolKey, WorkerPool};
 

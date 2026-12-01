@@ -1,0 +1,245 @@
+use bytes::Bytes;
+use std::path::PathBuf;
+use tokio::fs;
+
+use artifact_core::{ArtifactError, ArtifactRepository, Digest, manifest::ArtifactManifest};
+use async_trait::async_trait;
+
+const BLOB_PATH: &str = "blob";
+const MANIFEST_PATH: &str = "manifest";
+
+/// Stores blobs and YAML manifests on disk, addressed by their content digest.
+///
+/// Files are placed under `blob/` or `manifest/` beneath the repository root,
+/// with the first two hex digits of the digest used as a subdirectory.
+pub struct FilesystemRepository {
+    root: PathBuf,
+}
+
+#[async_trait]
+impl ArtifactRepository for FilesystemRepository {
+    async fn put_blob(&self, content: Bytes) -> Result<Digest, ArtifactError> {
+        let digest = Digest::new(&content);
+        let file_path = self.blob_filepath(&digest);
+
+        if let Some(directory) = file_path.parent() {
+            fs::create_dir_all(directory).await?;
+        }
+
+        fs::write(&file_path, &content).await?;
+
+        Ok(digest)
+    }
+
+    async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError> {
+        let (prefix, suffix) = split_digest(digest);
+        let file_path = self.blob_path().join(prefix).join(suffix);
+
+        let content = fs::read(file_path).await.map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => ArtifactError::NotFound(*digest),
+            _ => ArtifactError::Io(err),
+        })?;
+
+        Ok(Bytes::from(content))
+    }
+
+    async fn put_manifest(&self, manifest: ArtifactManifest) -> Result<Digest, ArtifactError> {
+        let content = serde_yaml::to_string(&manifest)?;
+        let digest = Digest::new(content.as_bytes());
+        let file_path = self.manifest_filepath(&digest);
+
+        if let Some(directory) = file_path.parent() {
+            fs::create_dir_all(directory).await?;
+        }
+
+        fs::write(&file_path, &content).await?;
+
+        Ok(digest)
+    }
+
+    async fn get_manifest(&self, digest: &Digest) -> Result<ArtifactManifest, ArtifactError> {
+        let (prefix, suffix) = split_digest(digest);
+        let file_path = self.manifest_path().join(prefix).join(suffix);
+
+        let content = fs::read(file_path).await.map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => ArtifactError::NotFound(*digest),
+            _ => ArtifactError::Io(err),
+        })?;
+
+        let manifest = serde_yaml::from_slice::<ArtifactManifest>(&content)?;
+        Ok(manifest)
+    }
+}
+
+impl FilesystemRepository {
+    /// Creates a repository at `root`, creating its blob directory if necessary.
+    ///
+    /// The manifest directory is created when the first manifest is stored.
+    /// Existing repository contents are left intact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArtifactError::Io`] if the blob directory cannot be created,
+    /// for example because a path component is a file or permissions deny access.
+    pub async fn new(root: PathBuf) -> Result<Self, ArtifactError> {
+        fs::create_dir_all(root.join(BLOB_PATH)).await?;
+        Ok(Self { root })
+    }
+
+    fn blob_filepath(&self, digest: &Digest) -> PathBuf {
+        let (prefix, suffix) = split_digest(digest);
+        self.blob_path().join(prefix).join(suffix)
+    }
+
+    fn blob_path(&self) -> PathBuf {
+        self.root.join(BLOB_PATH)
+    }
+
+    fn manifest_filepath(&self, digest: &Digest) -> PathBuf {
+        let (prefix, suffix) = split_digest(digest);
+        self.manifest_path().join(prefix).join(suffix)
+    }
+
+    fn manifest_path(&self) -> PathBuf {
+        self.root.join(MANIFEST_PATH)
+    }
+}
+
+fn split_digest(digest: &Digest) -> (String, String) {
+    let hex = digest.to_string();
+    let (prefix, suffix) = hex.split_at(2);
+
+    (prefix.to_owned(), suffix.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn blob_round_trip_and_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let content = Bytes::from_static(b"hello, filesystem repository");
+
+        let digest = repository.put_blob(content.clone()).await.unwrap();
+        assert_eq!(digest, Digest::new(&content));
+        assert_eq!(
+            fs::read(repository.blob_filepath(&digest)).await.unwrap(),
+            content
+        );
+        assert_eq!(repository.get_blob(&digest).await.unwrap(), content);
+
+        // The data must remain readable after constructing a new repository instance.
+        let reopened = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        assert_eq!(reopened.get_blob(&digest).await.unwrap(), content);
+        assert_eq!(reopened.put_blob(content.clone()).await.unwrap(), digest);
+        assert_eq!(reopened.get_blob(&digest).await.unwrap(), content);
+    }
+
+    #[tokio::test]
+    async fn empty_blob_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let digest = repository.put_blob(Bytes::new()).await.unwrap();
+
+        assert_eq!(digest, Digest::new(b""));
+        assert!(repository.get_blob(&digest).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn manifest_round_trip_and_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        // Manifest fields are private in artifact-core; deserialize a valid example.
+        let manifest: ArtifactManifest = serde_yaml::from_str(
+            "schema_version: 1\nruntime: Wasm\nentrypoint: main\nlayers: []\n",
+        )
+        .unwrap();
+        let serialized = serde_yaml::to_string(&manifest).unwrap();
+
+        let digest = repository.put_manifest(manifest).await.unwrap();
+        assert_eq!(digest, Digest::new(serialized.as_bytes()));
+        assert_eq!(
+            fs::read(repository.manifest_filepath(&digest))
+                .await
+                .unwrap(),
+            serialized.as_bytes()
+        );
+        let reopened = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let loaded = reopened.get_manifest(&digest).await.unwrap();
+        assert_eq!(serde_yaml::to_string(&loaded).unwrap(), serialized);
+        assert_eq!(reopened.put_manifest(loaded).await.unwrap(), digest);
+    }
+
+    #[tokio::test]
+    async fn missing_entries_return_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let digest = Digest::new(b"not stored");
+
+        assert!(matches!(
+            repository.get_blob(&digest).await,
+            Err(ArtifactError::NotFound(missing)) if missing == digest
+        ));
+        assert!(matches!(
+            repository.get_manifest(&digest).await,
+            Err(ArtifactError::NotFound(missing)) if missing == digest
+        ));
+    }
+
+    #[tokio::test]
+    async fn invalid_manifest_returns_yaml_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let digest = Digest::new(b"bad manifest");
+        fs::create_dir_all(repository.manifest_filepath(&digest).parent().unwrap())
+            .await
+            .unwrap();
+        fs::write(repository.manifest_filepath(&digest), b"not: a manifest")
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            repository.get_manifest(&digest).await,
+            Err(ArtifactError::Yaml(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn filesystem_errors_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked_root = dir.path().join("file");
+        fs::write(&blocked_root, b"not a directory").await.unwrap();
+        assert!(matches!(
+            FilesystemRepository::new(blocked_root).await,
+            Err(ArtifactError::Io(_))
+        ));
+
+        let repository = FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let digest = Digest::new(b"directory instead of blob");
+        fs::create_dir_all(repository.blob_filepath(&digest))
+            .await
+            .unwrap();
+        assert!(matches!(
+            repository.get_blob(&digest).await,
+            Err(ArtifactError::Io(_))
+        ));
+    }
+}
