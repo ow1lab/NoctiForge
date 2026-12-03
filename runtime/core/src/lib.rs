@@ -7,3 +7,5 @@ pub use config::RuntimeConfig;
 pub use error::RuntimeError;
 pub use kind::RuntimeKind;
 pub use runtime::{Instance, Runtime};
+
+pub use protocol::invocation::{Context, InvokeRequest, InvokeResponse, Problem};

@@ -6,6 +6,7 @@
   };
   packages = with pkgs; [
     cargo-nextest
+    protobuf
   ];
   git-hooks.hooks = {
     clippy.enable = true;

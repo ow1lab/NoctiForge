@@ -51,7 +51,8 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use runtime_core::{Instance, RuntimeError, RuntimeKind, runtime::InvokeResult};
+    use protocol::invocation::invoke_response::Result as InvocationResult;
+    use runtime_core::{Instance, InvokeRequest, InvokeResponse, RuntimeError, RuntimeKind};
     use tokio::{
         sync::{Mutex, Semaphore},
         time::Instant,
@@ -67,8 +68,13 @@ mod tests {
 
     #[async_trait]
     impl Instance for TrackedInstance {
-        async fn invoke(&mut self, _payload: &[u8]) -> Result<InvokeResult, RuntimeError> {
-            Ok(InvokeResult::Success { output: Vec::new() })
+        async fn invoke(
+            &mut self,
+            _payload: InvokeRequest,
+        ) -> Result<InvokeResponse, RuntimeError> {
+            Ok(InvokeResponse {
+                result: Some(InvocationResult::Output(Vec::new())),
+            })
         }
 
         async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {

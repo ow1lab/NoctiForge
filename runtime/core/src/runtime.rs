@@ -1,11 +1,7 @@
 use async_trait::async_trait;
+use protocol::invocation::{InvokeRequest, InvokeResponse};
 
 use crate::{config::RuntimeConfig, error::RuntimeError};
-
-pub enum InvokeResult {
-    Success { output: Vec<u8> },
-    Problem { r#type: String, details: String },
-}
 
 #[async_trait]
 pub trait Runtime: Send + Sync {
@@ -14,6 +10,6 @@ pub trait Runtime: Send + Sync {
 
 #[async_trait]
 pub trait Instance: Send + Sync {
-    async fn invoke(&mut self, payload: &[u8]) -> Result<InvokeResult, RuntimeError>;
+    async fn invoke(&mut self, payload: InvokeRequest) -> Result<InvokeResponse, RuntimeError>;
     async fn stop(self: Box<Self>) -> Result<(), RuntimeError>;
 }
