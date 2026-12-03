@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use tokio::time::Instant;
 
-use super::WorkerPool;
+use super::InstancePool;
 
-impl WorkerPool {
+impl InstancePool {
     pub async fn cleanup_idle(&self) {
         let now = Instant::now();
         let mut expired = Vec::new();
@@ -51,13 +51,14 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use runtime_core::{Instance, RuntimeError, RuntimeKind, runtime::InvokeResult};
+    use protocol::invocation::invoke_response::Result as InvocationResult;
+    use runtime_core::{Instance, InvokeRequest, InvokeResponse, RuntimeError, RuntimeKind};
     use tokio::{
         sync::{Mutex, Semaphore},
         time::Instant,
     };
 
-    use super::super::{IdleInstance, PoolKey, WorkerPool};
+    use super::super::{IdleInstance, InstancePool, PoolKey};
     use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
     struct TrackedInstance {
@@ -67,8 +68,13 @@ mod tests {
 
     #[async_trait]
     impl Instance for TrackedInstance {
-        async fn invoke(&mut self, _payload: &[u8]) -> Result<InvokeResult, RuntimeError> {
-            Ok(InvokeResult::Success { output: Vec::new() })
+        async fn invoke(
+            &mut self,
+            _payload: InvokeRequest,
+        ) -> Result<InvokeResponse, RuntimeError> {
+            Ok(InvokeResponse {
+                result: Some(InvocationResult::Output(Vec::new())),
+            })
         }
 
         async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
@@ -87,8 +93,8 @@ mod tests {
         }
     }
 
-    fn pool(timeout: Duration) -> WorkerPool {
-        WorkerPool {
+    fn pool(timeout: Duration) -> InstancePool {
+        InstancePool {
             registry: Arc::new(RuntimeRegistry::default()),
             config: PoolConfig {
                 idle_timeout: timeout,

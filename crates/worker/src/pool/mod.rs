@@ -6,7 +6,7 @@ use color_eyre::Result;
 
 use std::{collections::HashMap, sync::Arc};
 
-use runtime_core::{Instance, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+use runtime_core::{Instance, InvokeRequest, InvokeResponse, RuntimeConfig, RuntimeError};
 use tokio::{
     sync::{Mutex, Semaphore},
     time::Instant,
@@ -17,14 +17,14 @@ use crate::{config::PoolConfig, registry::RuntimeRegistry};
 use instance::IdleInstance;
 pub use key::PoolKey;
 
-pub struct WorkerPool {
+pub struct InstancePool {
     registry: Arc<RuntimeRegistry>,
     config: PoolConfig,
     semaphore: Semaphore,
     idle: Mutex<HashMap<PoolKey, Vec<IdleInstance>>>,
 }
 
-impl WorkerPool {
+impl InstancePool {
     /// Invokes an instance for the given pool key.
     ///
     /// # Errors
@@ -33,8 +33,8 @@ impl WorkerPool {
         &self,
         key: PoolKey,
         config: RuntimeConfig,
-        payload: &[u8],
-    ) -> Result<InvokeResult, RuntimeError> {
+        payload: InvokeRequest,
+    ) -> Result<InvokeResponse, RuntimeError> {
         let _permit = self
             .semaphore
             .acquire()
@@ -112,8 +112,10 @@ mod tests {
     };
 
     use async_trait::async_trait;
+    use protocol::invocation::invoke_response::Result as InvocationResult;
     use runtime_core::{
-        Instance, Runtime, RuntimeConfig, RuntimeError, RuntimeKind, runtime::InvokeResult,
+        Instance, InvokeRequest, InvokeResponse, Problem, Runtime, RuntimeConfig, RuntimeError,
+        RuntimeKind,
     };
     use tokio::{
         sync::{Mutex, Semaphore},
@@ -122,7 +124,20 @@ mod tests {
 
     use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
-    use super::{IdleInstance, PoolKey, WorkerPool};
+    use super::{IdleInstance, InstancePool, PoolKey};
+
+    fn request(payload: &[u8]) -> InvokeRequest {
+        InvokeRequest {
+            payload: payload.to_vec(),
+            context: None,
+        }
+    }
+
+    fn output(payload: Vec<u8>) -> InvokeResponse {
+        InvokeResponse {
+            result: Some(InvocationResult::Output(payload)),
+        }
+    }
 
     struct TestInstance {
         output: Vec<u8>,
@@ -130,10 +145,11 @@ mod tests {
 
     #[async_trait]
     impl Instance for TestInstance {
-        async fn invoke(&mut self, _payload: &[u8]) -> Result<InvokeResult, RuntimeError> {
-            Ok(InvokeResult::Success {
-                output: self.output.clone(),
-            })
+        async fn invoke(
+            &mut self,
+            _payload: InvokeRequest,
+        ) -> Result<InvokeResponse, RuntimeError> {
+            Ok(output(self.output.clone()))
         }
 
         async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
@@ -148,8 +164,11 @@ mod tests {
 
     #[async_trait]
     impl Instance for StoppableInstance {
-        async fn invoke(&mut self, _payload: &[u8]) -> Result<InvokeResult, RuntimeError> {
-            Ok(InvokeResult::Success { output: Vec::new() })
+        async fn invoke(
+            &mut self,
+            _payload: InvokeRequest,
+        ) -> Result<InvokeResponse, RuntimeError> {
+            Ok(output(Vec::new()))
         }
 
         async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
@@ -171,20 +190,20 @@ mod tests {
 
     #[async_trait]
     impl Instance for InvokingInstance {
-        async fn invoke(&mut self, payload: &[u8]) -> Result<InvokeResult, RuntimeError> {
-            self.payloads.lock().await.push(payload.to_vec());
+        async fn invoke(&mut self, request: InvokeRequest) -> Result<InvokeResponse, RuntimeError> {
+            self.payloads.lock().await.push(request.payload.clone());
             if self.fail_invoke {
                 return Err(RuntimeError::Execution("invoke failed".to_owned()));
             }
             if self.problem {
-                return Ok(InvokeResult::Problem {
-                    r#type: "test problem".to_owned(),
-                    details: "details".to_owned(),
+                return Ok(InvokeResponse {
+                    result: Some(InvocationResult::Problem(Problem {
+                        r#type: "test problem".to_owned(),
+                        details: "details".to_owned(),
+                    })),
                 });
             }
-            Ok(InvokeResult::Success {
-                output: payload.to_vec(),
-            })
+            Ok(output(request.payload))
         }
 
         async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
@@ -239,8 +258,8 @@ mod tests {
         }
     }
 
-    fn pool(registry: RuntimeRegistry) -> WorkerPool {
-        WorkerPool {
+    fn pool(registry: RuntimeRegistry) -> InstancePool {
+        InstancePool {
             registry: Arc::new(registry),
             config: PoolConfig::default(),
             semaphore: Semaphore::new(1),
@@ -302,12 +321,14 @@ mod tests {
             .await;
         let mut instance = result.ok();
         let output = if let Some(instance) = instance.as_mut() {
-            instance.invoke(b"input").await.ok()
+            instance.invoke(request(b"input")).await.ok()
         } else {
             None
         };
 
-        assert!(matches!(output, Some(InvokeResult::Success { output }) if output == b"reused"));
+        assert!(
+            matches!(output.and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"reused")
+        );
         assert_eq!(starts.load(Ordering::SeqCst), 0);
         assert!(
             pool.idle
@@ -396,11 +417,13 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"input",
+                request(b"input"),
             )
             .await;
 
-        assert!(matches!(result, Ok(InvokeResult::Success { output }) if output == b"module-a"));
+        assert!(
+            matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"module-a")
+        );
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert_eq!(
             pool.idle.lock().await.get(&key("module-a")).map(Vec::len),
@@ -427,11 +450,13 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"request",
+                request(b"request"),
             )
             .await;
 
-        assert!(matches!(result, Ok(InvokeResult::Success { output }) if output == b"request"));
+        assert!(
+            matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"request")
+        );
         assert_eq!(*payloads.lock().await, vec![b"request".to_vec()]);
         assert_eq!(stops.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -459,12 +484,12 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"request",
+                request(b"request"),
             )
             .await;
 
         assert!(
-            matches!(result, Ok(InvokeResult::Problem { r#type, details }) if r#type == "test problem" && details == "details")
+            matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Problem(Problem { r#type, details })) if r#type == "test problem" && details == "details")
         );
         assert_eq!(stops.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -492,7 +517,7 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"request",
+                request(b"request"),
             )
             .await;
 
@@ -529,11 +554,13 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"request",
+                request(b"request"),
             )
             .await;
 
-        assert!(matches!(result, Ok(InvokeResult::Success { output }) if output == b"request"));
+        assert!(
+            matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"request")
+        );
         assert_eq!(stops.load(Ordering::SeqCst), 1);
         assert!(
             pool.idle
@@ -554,7 +581,7 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"request",
+                request(b"request"),
             )
             .await;
 
@@ -576,7 +603,7 @@ mod tests {
                 RuntimeConfig {
                     artifact: "module-a".to_owned(),
                 },
-                b"request",
+                request(b"request"),
             )
             .await;
 

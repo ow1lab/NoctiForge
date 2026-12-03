@@ -1,4 +1,3 @@
-use runtime_core::RuntimeKind;
 use serde::{Deserialize, Serialize};
 
 use super::digest::Digest;

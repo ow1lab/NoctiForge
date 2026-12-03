@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use runtime_core::{Instance, Runtime, RuntimeConfig, RuntimeError, runtime::InvokeResult};
+use protocol::invocation::invoke_response::Result as InvocationResult;
+use runtime_core::{
+    Instance, InvokeRequest, InvokeResponse, Problem, Runtime, RuntimeConfig, RuntimeError,
+};
 use wasmtime::{Engine, Module, Store};
 
 const ENTRYPOINT_EXPORT: &str = "run";
@@ -38,7 +41,8 @@ impl Runtime for WasmEngine {
 
 #[async_trait]
 impl Instance for WasmInstance {
-    async fn invoke(&mut self, _payload: &[u8]) -> Result<InvokeResult, RuntimeError> {
+    // TODO: Implument payload.
+    async fn invoke(&mut self, _payload: InvokeRequest) -> Result<InvokeResponse, RuntimeError> {
         let run = self
             .instance
             .get_typed_func::<(), (i32, i32, i32, i32, i32)>(&mut self.store, ENTRYPOINT_EXPORT)
@@ -76,15 +80,17 @@ impl Instance for WasmInstance {
         };
 
         match status {
-            STATUS_SUCCESS => Ok(InvokeResult::Success {
-                output: read_bytes(first_ptr, first_len)?,
+            STATUS_SUCCESS => Ok(InvokeResponse {
+                result: Some(InvocationResult::Output(read_bytes(first_ptr, first_len)?)),
             }),
             STATUS_PROBLEM => {
                 let r#type = String::from_utf8(read_bytes(first_ptr, first_len)?)
                     .map_err(|e| RuntimeError::Execution(e.to_string()))?;
                 let details = String::from_utf8(read_bytes(second_ptr, second_len)?)
                     .map_err(|e| RuntimeError::Execution(e.to_string()))?;
-                Ok(InvokeResult::Problem { r#type, details })
+                Ok(InvokeResponse {
+                    result: Some(InvocationResult::Problem(Problem { r#type, details })),
+                })
             }
             _ => Err(RuntimeError::Execution(format!(
                 "unknown guest result status: {status}"
@@ -100,6 +106,13 @@ impl Instance for WasmInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(payload: &[u8]) -> InvokeRequest {
+        InvokeRequest {
+            payload: payload.to_vec(),
+            context: None,
+        }
+    }
 
     #[tokio::test]
     async fn invoke_returns_success() {
@@ -134,11 +147,10 @@ mod tests {
             .await
             .unwrap();
 
-        let result = instance.invoke(b"hello").await.unwrap();
-        match result {
-            InvokeResult::Success { output } => assert_eq!(output, b"hello"),
-            InvokeResult::Problem { .. } => panic!("expected success"),
-        }
+        let result = instance.invoke(request(b"hello")).await.unwrap();
+        assert!(
+            matches!(result.result, Some(InvocationResult::Output(output)) if output == b"hello")
+        );
     }
 
     #[tokio::test]
@@ -172,16 +184,16 @@ mod tests {
             .await
             .unwrap();
 
-        match instance.invoke(b"bad input").await.unwrap() {
-            InvokeResult::Problem { r#type, details } => {
+        match instance.invoke(request(b"bad input")).await.unwrap().result {
+            Some(InvocationResult::Problem(Problem { r#type, details })) => {
                 assert_eq!(r#type, "about:blank");
                 assert_eq!(details, "invalid input");
             }
-            InvokeResult::Success { .. } => panic!("expected problem"),
+            _ => panic!("expected problem"),
         }
     }
 
-    async fn invoke_wat(source: &str) -> Result<InvokeResult, RuntimeError> {
+    async fn invoke_wat(source: &str) -> Result<InvokeResponse, RuntimeError> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.wasm");
         std::fs::write(&path, wat::parse_str(source).unwrap()).unwrap();
@@ -192,10 +204,10 @@ mod tests {
             })
             .await
             .unwrap();
-        instance.invoke(b"").await
+        instance.invoke(request(b"")).await
     }
 
-    fn assert_execution_error(result: Result<InvokeResult, RuntimeError>, message: &str) {
+    fn assert_execution_error(result: Result<InvokeResponse, RuntimeError>, message: &str) {
         match result {
             Err(RuntimeError::Execution(error)) => assert!(
                 error.contains(message),
@@ -218,10 +230,9 @@ mod tests {
         .await
         .unwrap();
 
-        match result {
-            InvokeResult::Success { output } => assert_eq!(output, [0x00, 0xff, 0x80]),
-            InvokeResult::Problem { .. } => panic!("expected success"),
-        }
+        assert!(
+            matches!(result.result, Some(InvocationResult::Output(output)) if output == [0x00, 0xff, 0x80])
+        );
     }
 
     #[tokio::test]

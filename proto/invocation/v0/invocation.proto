@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package noctiforge.invocation.v0;
+
+service FunctionRuntime {
+    rpc Invoke(InvokeRequest) returns (InvokeResponse);
+}
+
+message InvokeRequest {
+    bytes payload = 1;
+    Context context = 2;
+}
+
+message InvokeResponse {
+    oneof result {
+        bytes output = 1;
+        Problem problem = 2;
+    }
+}
+
+message Context {
+    string invocation_id = 1;
+    map<string, string> values = 2;
+}
+
+message Problem {
+    string type = 1;
+    string details = 2;
+}
