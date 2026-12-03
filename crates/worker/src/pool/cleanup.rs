@@ -51,7 +51,7 @@ mod tests {
     };
 
     use async_trait::async_trait;
-    use protocol::invocation::invoke_response::Result as InvocationResult;
+    use noctiforge_protocol::invocation::invoke_response::Result as InvocationResult;
     use runtime_core::{Instance, InvokeRequest, InvokeResponse, RuntimeError, RuntimeKind};
     use tokio::{
         sync::{Mutex, Semaphore},

@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use protocol::invocation::{InvokeRequest, InvokeResponse};
+use noctiforge_protocol::invocation::{InvokeRequest, InvokeResponse};
 
 use crate::{config::RuntimeConfig, error::RuntimeError};
 

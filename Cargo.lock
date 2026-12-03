@@ -1145,6 +1145,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "noctiforge-protocol"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+]
+
+[[package]]
 name = "object"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1345,16 +1355,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "protocol"
-version = "0.1.0"
-dependencies = [
- "prost",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
-]
-
-[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1501,7 +1501,7 @@ name = "runtime-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "protocol",
+ "noctiforge-protocol",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -1511,7 +1511,7 @@ name = "runtime-wasm"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "protocol",
+ "noctiforge-protocol",
  "runtime-core",
  "tempfile",
  "thiserror 2.0.21",
@@ -2625,7 +2625,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "color-eyre",
- "protocol",
+ "noctiforge-protocol",
  "runtime-core",
  "tokio",
  "tracing",

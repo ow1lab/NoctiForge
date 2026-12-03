@@ -10,8 +10,8 @@ tokio = { version = "1.54", features = ["sync", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
-protocol.workspace = true
 async-trait = "0.1"
+noctiforge-protocol.workspace = true
 tokio = { version = "1.54", features = ["macros", "rt", "test-util"] }
 
 [lints]
