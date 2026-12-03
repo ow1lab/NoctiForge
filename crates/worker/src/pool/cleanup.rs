@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use tokio::time::Instant;
 
-use super::WorkerPool;
+use super::InstancePool;
 
-impl WorkerPool {
+impl InstancePool {
     pub async fn cleanup_idle(&self) {
         let now = Instant::now();
         let mut expired = Vec::new();
@@ -57,7 +57,7 @@ mod tests {
         time::Instant,
     };
 
-    use super::super::{IdleInstance, PoolKey, WorkerPool};
+    use super::super::{IdleInstance, InstancePool, PoolKey};
     use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
     struct TrackedInstance {
@@ -87,8 +87,8 @@ mod tests {
         }
     }
 
-    fn pool(timeout: Duration) -> WorkerPool {
-        WorkerPool {
+    fn pool(timeout: Duration) -> InstancePool {
+        InstancePool {
             registry: Arc::new(RuntimeRegistry::default()),
             config: PoolConfig {
                 idle_timeout: timeout,

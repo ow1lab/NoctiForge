@@ -17,14 +17,14 @@ use crate::{config::PoolConfig, registry::RuntimeRegistry};
 use instance::IdleInstance;
 pub use key::PoolKey;
 
-pub struct WorkerPool {
+pub struct InstancePool {
     registry: Arc<RuntimeRegistry>,
     config: PoolConfig,
     semaphore: Semaphore,
     idle: Mutex<HashMap<PoolKey, Vec<IdleInstance>>>,
 }
 
-impl WorkerPool {
+impl InstancePool {
     /// Invokes an instance for the given pool key.
     ///
     /// # Errors
@@ -122,7 +122,7 @@ mod tests {
 
     use crate::{config::PoolConfig, registry::RuntimeRegistry};
 
-    use super::{IdleInstance, PoolKey, WorkerPool};
+    use super::{IdleInstance, InstancePool, PoolKey};
 
     struct TestInstance {
         output: Vec<u8>,
@@ -239,8 +239,8 @@ mod tests {
         }
     }
 
-    fn pool(registry: RuntimeRegistry) -> WorkerPool {
-        WorkerPool {
+    fn pool(registry: RuntimeRegistry) -> InstancePool {
+        InstancePool {
             registry: Arc::new(registry),
             config: PoolConfig::default(),
             semaphore: Semaphore::new(1),
