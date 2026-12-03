@@ -8,4 +8,4 @@ pub use error::RuntimeError;
 pub use kind::RuntimeKind;
 pub use runtime::{Instance, Runtime};
 
-pub use protocol::invocation::{Context, InvokeRequest, InvokeResponse, Problem};
+pub use noctiforge_protocol::invocation::{Context, InvokeRequest, InvokeResponse, Problem};

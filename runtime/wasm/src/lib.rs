@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use protocol::invocation::invoke_response::Result as InvocationResult;
+use noctiforge_protocol::invocation::invoke_response::Result as InvocationResult;
 use runtime_core::{
     Instance, InvokeRequest, InvokeResponse, Problem, Runtime, RuntimeConfig, RuntimeError,
 };

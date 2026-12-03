@@ -5,8 +5,8 @@ edition = "2024"
 
 [dependencies]
 async-trait = "0.1.92"
+noctiforge-protocol.workspace = true
 runtime-core.workspace = true
-protocol.workspace = true
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
 wasmtime = "50.0.2"
