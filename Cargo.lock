@@ -1675,6 +1675,7 @@ name = "runtime-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "noctiforge-protocol",
  "serde",
  "thiserror 2.0.21",
@@ -2954,10 +2955,12 @@ dependencies = [
 name = "worker"
 version = "0.1.0"
 dependencies = [
+ "artifact-core",
  "async-trait",
  "color-eyre",
  "noctiforge-protocol",
  "runtime-core",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

@@ -22,11 +22,8 @@ pub struct WasmInstance {
 #[async_trait]
 impl Runtime for WasmEngine {
     async fn start(&self, config: RuntimeConfig) -> Result<Box<dyn Instance>, RuntimeError> {
-        let wasm = tokio::fs::read(&config.artifact)
-            .await
+        let module = Module::new(&self.engine, &config.artifact)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;
-        let module =
-            Module::new(&self.engine, &wasm).map_err(|e| RuntimeError::Start(e.to_string()))?;
         let mut linker = Linker::new(&self.engine);
         wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |ctx| ctx)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;

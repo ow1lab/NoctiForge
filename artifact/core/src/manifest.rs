@@ -18,7 +18,7 @@ pub struct ArtifactManifest {
     pub runtime: RuntimeSpec,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Hash, Clone)]
 #[serde(tag = "runtime", rename_all = "lowercase")]
 pub enum RuntimeSpec {
     Wasm,
