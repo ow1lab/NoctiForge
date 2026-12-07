@@ -4,9 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tonic = "0.14"
 prost = "0.14"
 tonic-prost = "0.14"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tonic = "0.14"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
