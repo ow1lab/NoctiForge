@@ -193,12 +193,9 @@ mod tests {
     }
 
     async fn start(source: &str) -> Result<Box<dyn Instance>, RuntimeError> {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.wasm");
-        std::fs::write(&path, wat::parse_str(source).unwrap()).unwrap();
         WasmEngine::default()
             .start(RuntimeConfig {
-                artifact: path.into_string().unwrap(),
+                artifact: wat::parse_str(source).unwrap().into(),
             })
             .await
     }

@@ -7,7 +7,8 @@ use runtime_wasm::WasmEngine;
 #[ignore = "requires NOCTIFORGE_SDK_WASM pointing to the SDK's compiled echo.wasm"]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 async fn invokes_rust_sdk_echo() {
-    let artifact = std::env::var("NOCTIFORGE_SDK_WASM").expect("set NOCTIFORGE_SDK_WASM");
+    let path = std::env::var("NOCTIFORGE_SDK_WASM").expect("set NOCTIFORGE_SDK_WASM");
+    let artifact = std::fs::read(path).expect("read SDK Wasm artifact").into();
     let mut instance = WasmEngine::default()
         .start(RuntimeConfig { artifact })
         .await
