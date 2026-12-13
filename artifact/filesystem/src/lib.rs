@@ -18,12 +18,14 @@ pub struct FilesystemRepository {
 
 #[async_trait]
 impl ArtifactRepository for FilesystemRepository {
-    async fn put_blob(&self, content: Bytes) -> Result<Digest, ArtifactError> {
+    async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError> {
+        let size = u64::try_from(content.len())
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
         let digest = Digest::new(&content);
         let file_path = self.blob_filepath(&digest);
 
         if file_path.exists() {
-            return Ok(digest);
+            return Ok((digest, size));
         }
 
         if let Some(directory) = file_path.parent() {
@@ -32,7 +34,7 @@ impl ArtifactRepository for FilesystemRepository {
 
         fs::write(&file_path, &content).await?;
 
-        Ok(digest)
+        Ok((digest, size))
     }
 
     async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError> {
@@ -164,8 +166,9 @@ mod tests {
             .unwrap();
         let content = Bytes::from_static(b"hello, filesystem repository");
 
-        let digest = repository.put_blob(content.clone()).await.unwrap();
+        let (digest, size) = repository.put_blob(content.clone()).await.unwrap();
         assert_eq!(digest, Digest::new(&content));
+        assert_eq!(u64::try_from(content.len()), Ok(size));
         assert_eq!(
             fs::read(repository.blob_filepath(&digest)).await.unwrap(),
             content
@@ -177,7 +180,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reopened.get_blob(&digest).await.unwrap(), content);
-        assert_eq!(reopened.put_blob(content.clone()).await.unwrap(), digest);
+        assert_eq!(
+            reopened.put_blob(content.clone()).await.unwrap(),
+            (digest, size)
+        );
         assert_eq!(reopened.get_blob(&digest).await.unwrap(), content);
     }
 
@@ -187,8 +193,9 @@ mod tests {
         let repository = FilesystemRepository::new(dir.path().to_path_buf())
             .await
             .unwrap();
-        let digest = repository.put_blob(Bytes::new()).await.unwrap();
+        let (digest, size) = repository.put_blob(Bytes::new()).await.unwrap();
 
+        assert_eq!(size, 0);
         assert_eq!(digest, Digest::new(b""));
         assert!(repository.get_blob(&digest).await.unwrap().is_empty());
     }
@@ -200,8 +207,8 @@ mod tests {
             .await
             .unwrap();
         let blob = Bytes::from_static(b"wasm module");
-        let blob_digest = repository.put_blob(blob.clone()).await.unwrap();
-        let manifest = manifest_for(blob_digest, blob.len() as u64);
+        let (blob_digest, size) = repository.put_blob(blob).await.unwrap();
+        let manifest = manifest_for(blob_digest, size);
         let serialized = serde_yaml::to_string(&manifest).unwrap();
 
         let digest = repository.put_manifest(manifest).await.unwrap();
@@ -230,7 +237,9 @@ mod tests {
         let digest = Digest::new(&content);
 
         assert!(!repository.exist_blob(&digest).await.unwrap());
-        assert_eq!(repository.put_blob(content).await.unwrap(), digest);
+        let (stored_digest, size) = repository.put_blob(content.clone()).await.unwrap();
+        assert_eq!(stored_digest, digest);
+        assert_eq!(u64::try_from(content.len()), Ok(size));
         assert!(repository.exist_blob(&digest).await.unwrap());
         fs::remove_file(repository.blob_filepath(&digest))
             .await
@@ -245,12 +254,12 @@ mod tests {
             .await
             .unwrap();
         let content = Bytes::from_static(b"original blob");
-        let digest = repository.put_blob(content.clone()).await.unwrap();
+        let (digest, size) = repository.put_blob(content.clone()).await.unwrap();
         fs::write(repository.blob_filepath(&digest), b"replacement")
             .await
             .unwrap();
 
-        assert_eq!(repository.put_blob(content).await.unwrap(), digest);
+        assert_eq!(repository.put_blob(content).await.unwrap(), (digest, size));
         assert_eq!(
             repository.get_blob(&digest).await.unwrap(),
             b"replacement"[..]
@@ -280,13 +289,13 @@ mod tests {
         let repository = FilesystemRepository::new(dir.path().to_path_buf())
             .await
             .unwrap();
-        let blob_digest = repository
+        let (blob_digest, size) = repository
             .put_blob(Bytes::from_static(b"module"))
             .await
             .unwrap();
-        let manifest = manifest_for(blob_digest, 6);
+        let manifest = manifest_for(blob_digest, size);
         let digest = repository
-            .put_manifest(manifest_for(blob_digest, 6))
+            .put_manifest(manifest_for(blob_digest, size))
             .await
             .unwrap();
         fs::write(repository.manifest_filepath(&digest), b"replacement")

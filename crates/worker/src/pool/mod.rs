@@ -25,6 +25,16 @@ pub struct InstancePool {
 }
 
 impl InstancePool {
+    #[must_use]
+    pub fn new(registry: Arc<RuntimeRegistry>, config: PoolConfig) -> Self {
+        Self {
+            registry,
+            semaphore: Semaphore::new(config.concurrency),
+            config,
+            idle: Mutex::new(HashMap::new()),
+        }
+    }
+
     /// Invokes an instance for the given pool key.
     ///
     /// # Errors

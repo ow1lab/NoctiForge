@@ -5,7 +5,8 @@ use crate::{ArtifactError, digest::Digest, manifest::ArtifactManifest};
 
 #[async_trait]
 pub trait ArtifactRepository: Send + Sync {
-    async fn put_blob(&self, content: Bytes) -> Result<Digest, ArtifactError>;
+    /// Stores a blob and returns its digest and size in bytes.
+    async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError>;
     async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError>;
     async fn exist_blob(&self, digest: &Digest) -> Result<bool, ArtifactError>;
 
