@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
+use artifact_core::Digest;
 use clap::{Parser, Subcommand};
-
-use crate::Commands::Import;
 
 mod commands;
 
@@ -16,6 +15,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     Import { path: PathBuf },
+    Invoke { digest: Digest, payload: String },
 }
 
 #[tokio::main]
@@ -23,6 +23,7 @@ async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
     match &cli.command {
-        Import { path } => commands::import::run(path).await,
+        Commands::Import { path } => commands::import::run(path).await,
+        Commands::Invoke { digest, payload } => commands::invoke::run(&digest, &payload).await,
     }
 }

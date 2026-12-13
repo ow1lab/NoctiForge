@@ -320,7 +320,11 @@ dependencies = [
  "clap",
  "color-eyre",
  "filesystem",
+ "noctiforge-protocol",
+ "runtime-core",
+ "runtime-wasm",
  "tokio",
+ "worker",
  "zstd 0.14.5",
 ]
 
@@ -3096,6 +3100,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "zstd 0.14.5",
 ]
 
 [[package]]

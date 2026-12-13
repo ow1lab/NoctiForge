@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use artifact_core::{ArtifactRepository, Digest};
-use runtime_core::{InvokeRequest, InvokeResponse, RuntimeKind};
+use runtime_core::{InvokeRequest, InvokeResponse, RuntimeError, RuntimeKind};
 
 use crate::{
     error::WorkerError,
@@ -31,6 +31,19 @@ impl Worker {
     ) -> Result<InvokeResponse, WorkerError> {
         let metadata = self.repository.get_manifest(&artifact).await?;
         let blob = self.repository.get_blob(&metadata.main.digest).await?;
+        let blob = if metadata.main.media_type == "application/wasm+zstd" {
+            tokio::task::spawn_blocking(move || zstd::stream::decode_all(blob.as_ref()))
+                .await
+                .map_err(|error| {
+                    RuntimeError::Start(format!("artifact decompression task failed: {error}"))
+                })?
+                .map_err(|error| {
+                    RuntimeError::Start(format!("failed to decompress artifact: {error}"))
+                })?
+                .into()
+        } else {
+            blob
+        };
 
         let key = PoolKey {
             runtime: match metadata.runtime {
