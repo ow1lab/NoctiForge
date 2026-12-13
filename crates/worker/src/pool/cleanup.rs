@@ -89,7 +89,7 @@ mod tests {
     fn key(artifact: &str) -> PoolKey {
         PoolKey {
             runtime: RuntimeKind::Wasm,
-            artifact: artifact.to_owned(),
+            artifact: artifact_core::Digest::new(artifact.as_bytes()),
         }
     }
 

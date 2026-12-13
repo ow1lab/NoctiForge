@@ -1,4 +1,6 @@
+use bytes::Bytes;
+
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
-    pub artifact: String,
+    pub artifact: Bytes,
 }

@@ -25,6 +25,16 @@ pub struct InstancePool {
 }
 
 impl InstancePool {
+    #[must_use]
+    pub fn new(registry: Arc<RuntimeRegistry>, config: PoolConfig) -> Self {
+        Self {
+            registry,
+            semaphore: Semaphore::new(config.concurrency),
+            config,
+            idle: Mutex::new(HashMap::new()),
+        }
+    }
+
     /// Invokes an instance for the given pool key.
     ///
     /// # Errors
@@ -233,7 +243,7 @@ mod tests {
 
     struct TestRuntime {
         starts: Arc<AtomicUsize>,
-        configs: Arc<Mutex<Vec<String>>>,
+        configs: Arc<Mutex<Vec<Vec<u8>>>>,
         fail: bool,
     }
 
@@ -241,12 +251,12 @@ mod tests {
     impl Runtime for TestRuntime {
         async fn start(&self, config: RuntimeConfig) -> Result<Box<dyn Instance>, RuntimeError> {
             self.starts.fetch_add(1, Ordering::SeqCst);
-            self.configs.lock().await.push(config.artifact.clone());
+            self.configs.lock().await.push(config.artifact.to_vec());
             if self.fail {
                 return Err(RuntimeError::Start("test failure".to_owned()));
             }
             Ok(Box::new(TestInstance {
-                output: config.artifact.into_bytes(),
+                output: config.artifact.to_vec(),
             }))
         }
     }
@@ -254,7 +264,7 @@ mod tests {
     fn key(artifact: &str) -> PoolKey {
         PoolKey {
             runtime: RuntimeKind::Wasm,
-            artifact: artifact.to_owned(),
+            artifact: artifact_core::Digest::new(artifact.as_bytes()),
         }
     }
 
@@ -267,7 +277,7 @@ mod tests {
         }
     }
 
-    fn registry(fail: bool) -> (RuntimeRegistry, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+    fn registry(fail: bool) -> (RuntimeRegistry, Arc<AtomicUsize>, Arc<Mutex<Vec<Vec<u8>>>>) {
         let starts = Arc::new(AtomicUsize::new(0));
         let configs = Arc::new(Mutex::new(Vec::new()));
         let mut registry = RuntimeRegistry::default();
@@ -287,14 +297,14 @@ mod tests {
         let (registry, starts, configs) = registry(false);
         let pool = pool(registry);
         let config = RuntimeConfig {
-            artifact: "module-a".to_owned(),
+            artifact: b"module-a".as_slice().into(),
         };
 
         let result = pool.acquire(&key("module-a"), config).await;
 
         assert!(result.is_ok());
         assert_eq!(starts.load(Ordering::SeqCst), 1);
-        assert_eq!(*configs.lock().await, vec!["module-a"]);
+        assert_eq!(*configs.lock().await, vec![b"module-a".to_vec()]);
     }
 
     #[tokio::test]
@@ -315,7 +325,7 @@ mod tests {
             .acquire(
                 &key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
             )
             .await;
@@ -357,7 +367,7 @@ mod tests {
             .acquire(
                 &key("module-b"),
                 RuntimeConfig {
-                    artifact: "module-b".to_owned(),
+                    artifact: b"module-b".as_slice().into(),
                 },
             )
             .await;
@@ -378,7 +388,7 @@ mod tests {
             .acquire(
                 &key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
             )
             .await;
@@ -397,7 +407,7 @@ mod tests {
             .acquire(
                 &key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
             )
             .await;
@@ -415,7 +425,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"input"),
             )
@@ -448,7 +458,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"request"),
             )
@@ -482,7 +492,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"request"),
             )
@@ -515,7 +525,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"request"),
             )
@@ -552,7 +562,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"request"),
             )
@@ -579,7 +589,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"request"),
             )
@@ -601,7 +611,7 @@ mod tests {
             .invoke(
                 key("module-a"),
                 RuntimeConfig {
-                    artifact: "module-a".to_owned(),
+                    artifact: b"module-a".as_slice().into(),
                 },
                 request(b"request"),
             )

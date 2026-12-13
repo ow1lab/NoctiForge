@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
-use runtime_core::{Runtime, RuntimeKind};
+use runtime_core::Runtime;
+pub use runtime_core::RuntimeKind;
 
 #[derive(Default)]
 pub struct RuntimeRegistry {
