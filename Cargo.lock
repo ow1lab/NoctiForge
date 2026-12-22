@@ -340,6 +340,7 @@ dependencies = [
  "noctiforge-protocol",
  "runtime-core",
  "runtime-wasm",
+ "serde_yaml",
  "tokio",
  "worker",
  "zstd 0.14.5",

@@ -21,7 +21,8 @@ pub async fn run(digest: &Digest, payload: &str) -> Result {
         },
     );
 
-    let filesystem = Arc::new(FilesystemRepository::new("/var/lib/noctiforge/".into()).await?);
+    let filesystem =
+        Arc::new(FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?);
     let worker = Worker::new(pool, filesystem);
 
     let response = worker

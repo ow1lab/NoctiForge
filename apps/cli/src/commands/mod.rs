@@ -1,2 +1,5 @@
 pub mod import;
 pub mod invoke;
+pub mod push;
+
+const ARTIFACT_REPOSITORY_PATH: &str = "/var/lib/noctiforge/cli";

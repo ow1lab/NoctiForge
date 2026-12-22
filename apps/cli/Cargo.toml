@@ -6,12 +6,13 @@ edition = "2024"
 [dependencies]
 artifact-core.workspace = true
 bytes.workspace = true
-clap = { workspace = true, features = ["derive"] }
+clap = { workspace = true, features = ["derive", "env"] }
 color-eyre.workspace = true
 filesystem.workspace = true
 noctiforge-protocol.workspace = true
 runtime-core.workspace = true
 runtime-wasm.workspace = true
+serde_yaml.workspace = true
 tokio = { workspace = true, features = ["full"] }
 worker.workspace = true
 zstd.workspace = true
