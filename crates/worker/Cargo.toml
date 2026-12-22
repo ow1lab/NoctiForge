@@ -8,7 +8,7 @@ artifact-core.workspace = true
 color-eyre.workspace = true
 runtime-core.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
 tracing.workspace = true
 zstd.workspace = true
 

@@ -1,0 +1,30 @@
+[package]
+name = "noctiforge-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+artifact-core.workspace = true
+artifact-remote.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+color-eyre.workspace = true
+filesystem.workspace = true
+noctiforge-protocol.workspace = true
+runtime-core.workspace = true
+runtime-wasm.workspace = true
+worker.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["transport", "codegen", "router"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+artifact = { path = "../artifact" }
+async-trait.workspace = true
+prost.workspace = true
+tempfile.workspace = true
+wat.workspace = true
+
+[lints]
+workspace = true

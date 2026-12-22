@@ -1495,6 +1495,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "noctiforge-worker"
+version = "0.1.0"
+dependencies = [
+ "artifact",
+ "artifact-core",
+ "artifact-remote",
+ "async-trait",
+ "clap",
+ "color-eyre",
+ "filesystem",
+ "noctiforge-protocol",
+ "prost",
+ "runtime-core",
+ "runtime-wasm",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+ "wat",
+ "worker",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

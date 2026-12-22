@@ -70,7 +70,10 @@ mod tests {
         let Commands::Invoke(args) = cli.command else {
             panic!("expected invoke")
         };
-        assert_eq!(args.remote.remote.as_deref(), Some("https://artifact.example.com"));
+        assert_eq!(
+            args.remote.remote.as_deref(),
+            Some("https://artifact.example.com")
+        );
         let command = Cli::command();
         let invoke = command.find_subcommand("invoke").unwrap();
         let remote = invoke
@@ -87,18 +90,32 @@ mod tests {
     fn push_requires_remote() {
         let digest = artifact_core::Digest::new(b"manifest").to_string();
         let cli = Cli::try_parse_from([
-            "noctiforge", "push", &digest, "--remote", "https://artifact.example.com",
-        ]).unwrap();
+            "noctiforge",
+            "push",
+            &digest,
+            "--remote",
+            "https://artifact.example.com",
+        ])
+        .unwrap();
         let Commands::Push(args) = cli.command else {
             panic!("expected push")
         };
-        assert_eq!(args.remote.remote.as_deref(), Some("https://artifact.example.com"));
+        assert_eq!(
+            args.remote.remote.as_deref(),
+            Some("https://artifact.example.com")
+        );
 
         let command = Cli::command();
         let push = command.find_subcommand("push").unwrap();
-        let remote = push.get_arguments().find(|arg| arg.get_id() == "remote").unwrap();
+        let remote = push
+            .get_arguments()
+            .find(|arg| arg.get_id() == "remote")
+            .unwrap();
         assert!(remote.is_required_set());
-        assert_eq!(remote.get_env(), Some(std::ffi::OsStr::new("NOCTIFORGE_ARTIFACT_ENDPOINT")));
+        assert_eq!(
+            remote.get_env(),
+            Some(std::ffi::OsStr::new("NOCTIFORGE_ARTIFACT_ENDPOINT"))
+        );
         assert_eq!(
             Cli::try_parse_from(["noctiforge", "push", &digest]).is_ok(),
             std::env::var_os("NOCTIFORGE_ARTIFACT_ENDPOINT").is_some()

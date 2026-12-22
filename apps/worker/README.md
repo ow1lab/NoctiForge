@@ -1,0 +1,111 @@
+# Worker gRPC application
+
+The worker is a native, long-running transport around the same `worker::Worker`
+used by CLI `invoke`. One resolver, runtime registry and instance pool are created
+at startup and shared by all requests. The CLI still runs entirely locally.
+
+## Start
+
+Configuration uses Clap flags, like the artifact application (not TOML):
+
+```sh
+cargo run -p noctiforge-worker -- \
+  --listen 127.0.0.1:50052 \
+  --storage-path ./worker-artifacts \
+  --max-concurrency 30 \
+  --idle-timeout-seconds 60
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--listen` | `127.0.0.1:50052` | gRPC socket address |
+| `--storage-path` | `/var/lib/noctiforge/artifact` | Writable filesystem repository/cache |
+| `--remote` | unset | Optional `http://` or `https://` artifact endpoint |
+| `--max-concurrency` | `30` | Positive pool invocation capacity |
+| `--max-idle-instances` | `60` | Global idle instance limit; zero disables reuse |
+| `--idle-timeout-seconds` | `300` | Age at which idle instances expire |
+| `--cleanup-interval-seconds` | `30` | Positive idle cleanup interval |
+| `--shutdown-timeout-seconds` | `30` | Positive grace period, followed by bounded instance cleanup |
+
+`NOCTIFORGE_ARTIFACT_ENDPOINT` supplies `--remote` when the flag is absent.
+`RUST_LOG=debug` enables diagnostic logs. The endpoint is lazy: startup and cached
+invocations require no remote connectivity. Local misses fetch, verify and cache
+artifacts using the existing resolver. HTTPS uses native certificate roots.
+
+The listener is plaintext and unauthenticated; keep it on loopback or behind a
+trusted authenticated TLS proxy. No server reflection is enabled. Tonic's default
+message size limits apply.
+
+## Minimal local example with grpcurl
+
+Build/import a WASM artifact implementing NoctiForge's invocation ABI. The CLI
+prints its **manifest digest** (not the WASM blob digest):
+
+```sh
+cargo run -p cli -- import ./function.wasm
+# The CLI stores imports in /var/lib/noctiforge/cli.
+# Point this worker at that repository for this local example:
+cargo run -p noctiforge-worker -- --storage-path /var/lib/noctiforge/cli
+```
+
+In another shell, from the workspace root:
+
+```sh
+DIGEST='<manifest digest printed by import>'
+# Protobuf JSON encodes bytes as base64; e30= is the payload {}.
+grpcurl -plaintext -import-path proto -proto worker/v0/worker.proto \
+  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"manual-1"}}}' \
+  127.0.0.1:50052 noctiforge.worker.v0.WorkerService/Invoke
+```
+
+The response is the existing invocation protocol: either base64 `output` bytes
+or a `problem`. A function-level problem is a successful gRPC response, not a
+transport error. Generated Rust consumers can use
+`noctiforge_protocol::worker::worker_service_client::WorkerServiceClient`, passing
+an `InvokeRequest { digest, invocation: Some(existing_invocation_request) }`.
+The invocation protocol and SDK ABI are unchanged. Worker server/transport code
+is not generated for WASM targets.
+
+## Remote artifacts and offline execution
+
+```sh
+# Terminal 1:
+cargo run -p artifact -- --storage-path ./remote-artifacts
+# Upload an already imported artifact (use the actual digest):
+cargo run -p cli -- push "$DIGEST" --remote http://127.0.0.1:50051
+# Terminal 2, using an initially empty cache:
+cargo run -p noctiforge-worker -- --storage-path ./worker-cache \
+  --remote http://127.0.0.1:50051
+```
+
+Invoke with grpcurl as above. Stop the artifact server and invoke again: the
+cached manifest and blob remain executable. An uncached artifact with an
+unavailable required remote returns `UNAVAILABLE`. Without a remote, a local
+miss returns `NOT_FOUND`.
+
+Malformed digests and absent invocation messages return `INVALID_ARGUMENT`;
+unsupported runtimes return `FAILED_PRECONDITION`; unexpected errors return a
+sanitized `INTERNAL`. The existing pool waits for capacity rather than rejecting
+requests, so it does not produce `RESOURCE_EXHAUSTED`. There is no new default
+invocation timeout; clients may set their own RPC deadlines.
+
+## Lifecycle and testing
+
+SIGINT and SIGTERM initiate gRPC draining. Active requests get the configured
+grace period; after it expires, the core cancels unfinished work, waits for
+instance stops and releases capacity. Instance cleanup has another bounded grace
+period. Cleanup runs only once and stops with the server. WASM execution yields
+cooperatively using Wasmtime's async fuel mechanism, so even looping guests can
+be cancelled without blocking the Tokio executor. Cancelled or failed instances
+are stopped rather than returned to the idle pool.
+
+```sh
+cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets
+```
+
+Worker tests start real TCP gRPC servers and invoke known WASM fixtures through
+the generated client. They cover validation, not-found errors, function problems,
+remote downloads, offline caching, concurrent requests, shared-pool reuse and
+capacity, cancellation, draining, and bounded shutdown of a nonterminating guest.

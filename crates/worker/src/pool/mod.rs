@@ -20,7 +20,7 @@ pub use key::PoolKey;
 pub struct InstancePool {
     registry: Arc<RuntimeRegistry>,
     config: PoolConfig,
-    semaphore: Semaphore,
+    semaphore: Arc<Semaphore>,
     idle: Mutex<HashMap<PoolKey, Vec<IdleInstance>>>,
 }
 
@@ -34,7 +34,7 @@ impl InstancePool {
         );
         Self {
             registry,
-            semaphore: Semaphore::new(config.concurrency),
+            semaphore: Arc::new(Semaphore::new(config.concurrency)),
             config,
             idle: Mutex::new(HashMap::new()),
         }
@@ -51,15 +51,22 @@ impl InstancePool {
         payload: InvokeRequest,
     ) -> Result<InvokeResponse, RuntimeError> {
         tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Waiting for invocation capacity");
-        let _permit = self
-            .semaphore
-            .acquire()
+        let permit = Arc::clone(&self.semaphore)
+            .acquire_owned()
             .await
             .map_err(|e| RuntimeError::Execution(e.to_string()))?;
 
-        let mut instance = self.acquire(&key, config).await?;
+        let mut guard = InvocationInstance(Some(self.acquire(&key, config).await?), Some(permit));
+        let result = if let Some(instance) = guard.0.as_mut() {
+            instance.invoke(payload).await
+        } else {
+            return Err(RuntimeError::Execution("Missing runtime instance".into()));
+        };
+        let Some(instance) = guard.0.take() else {
+            return Err(RuntimeError::Execution("Missing runtime instance".into()));
+        };
 
-        match instance.invoke(payload).await {
+        let result = match result {
             Ok(result) => {
                 if let Err(error) = self.release(key, instance).await {
                     tracing::warn!(%error, "Failed to release instance");
@@ -74,6 +81,31 @@ impl InstancePool {
                 }
 
                 Err(error)
+            }
+        };
+        // Retain capacity through instance release/stop, not just guest execution.
+        drop(guard);
+        result
+    }
+
+    /// Reject new work and stop all idle instances. Call after draining invocations.
+    pub async fn shutdown(&self) {
+        // Cancellation cleanup retains its permit until stop completes.
+        let Ok(mut permits) = self.semaphore.acquire().await else {
+            return;
+        };
+        for _ in 1..self.config.concurrency {
+            let Ok(permit) = self.semaphore.acquire().await else {
+                break;
+            };
+            permits.merge(permit);
+        }
+        self.semaphore.close();
+        drop(permits);
+        let idle = std::mem::take(&mut *self.idle.lock().await);
+        for instance in idle.into_values().flatten() {
+            if let Err(error) = instance.instance.stop().await {
+                tracing::warn!(%error, "Failed to stop runtime instance during shutdown");
             }
         }
     }
@@ -93,9 +125,10 @@ impl InstancePool {
         }
         drop(idle);
 
-        let runtime = self.registry.get(key.runtime).ok_or_else(|| {
-            RuntimeError::Start(format!("Unsupported runtime: {:?}", key.runtime))
-        })?;
+        let runtime = self
+            .registry
+            .get(key.runtime)
+            .ok_or(RuntimeError::Unsupported(key.runtime))?;
 
         let started = std::time::Instant::now();
         tracing::info!(artifact = %key.artifact, runtime = ?key.runtime, "Starting runtime instance");
@@ -109,7 +142,7 @@ impl InstancePool {
 
         let count: usize = idle.values().map(Vec::len).sum();
 
-        if count < self.config.max_idle_instances {
+        if !self.semaphore.is_closed() && count < self.config.max_idle_instances {
             tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Returning runtime instance to idle pool");
             idle.entry(key).or_default().push(IdleInstance {
                 instance,
@@ -122,6 +155,26 @@ impl InstancePool {
         drop(idle);
         tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Idle pool full; stopping runtime instance");
         instance.stop().await
+    }
+}
+
+// Cancellation drops the invocation future, but still stops the checked-out instance.
+struct InvocationInstance(
+    Option<Box<dyn Instance>>,
+    Option<tokio::sync::OwnedSemaphorePermit>,
+);
+
+impl Drop for InvocationInstance {
+    fn drop(&mut self) {
+        if let Some(instance) = self.0.take() {
+            let permit = self.1.take();
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let Err(error) = instance.stop().await {
+                    tracing::warn!(%error, "Failed to stop cancelled runtime instance");
+                }
+            });
+        }
     }
 }
 
@@ -286,12 +339,14 @@ mod tests {
         InstancePool {
             registry: Arc::new(registry),
             config: PoolConfig::default(),
-            semaphore: Semaphore::new(1),
+            semaphore: Arc::new(Semaphore::new(1)),
             idle: Mutex::new(HashMap::new()),
         }
     }
 
-    fn registry(fail: bool) -> (RuntimeRegistry, Arc<AtomicUsize>, Arc<Mutex<Vec<Vec<u8>>>>) {
+    type TestRegistry = (RuntimeRegistry, Arc<AtomicUsize>, Arc<Mutex<Vec<Vec<u8>>>>);
+
+    fn registry(fail: bool) -> TestRegistry {
         let starts = Arc::new(AtomicUsize::new(0));
         let configs = Arc::new(Mutex::new(Vec::new()));
         let mut registry = RuntimeRegistry::default();
@@ -407,9 +462,7 @@ mod tests {
             )
             .await;
 
-        assert!(
-            matches!(result, Err(RuntimeError::Start(message)) if message.contains("Unsupported runtime"))
-        );
+        assert!(matches!(result, Err(RuntimeError::Unsupported(_))));
     }
 
     #[tokio::test]
@@ -609,9 +662,7 @@ mod tests {
             )
             .await;
 
-        assert!(
-            matches!(result, Err(RuntimeError::Start(message)) if message.contains("Unsupported runtime"))
-        );
+        assert!(matches!(result, Err(RuntimeError::Unsupported(_))));
         assert!(pool.idle.lock().await.is_empty());
     }
 
