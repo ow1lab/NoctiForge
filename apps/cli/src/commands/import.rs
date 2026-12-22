@@ -10,8 +10,9 @@ use filesystem::FilesystemRepository;
 use tokio::{fs, task};
 
 pub async fn run(path: &PathBuf) -> Result {
+    tracing::info!(path = %path.display(), "Importing artifact");
     let content = compress_file(path).await?;
-    let artifact = FilesystemRepository::new("/var/lib/noctiforge".into()).await?;
+    let artifact = FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?;
 
     let (blob_digest, size) = artifact.put_blob(content).await?;
 
@@ -26,6 +27,7 @@ pub async fn run(path: &PathBuf) -> Result {
     };
 
     let manifest_digest = artifact.put_manifest(manifest).await?;
+    tracing::info!(digest = %manifest_digest, blob_digest = %blob_digest, size, "Artifact imported");
     println!("{manifest_digest}");
 
     Ok(())

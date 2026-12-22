@@ -1,0 +1,27 @@
+[package]
+name = "artifact"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+artifact-core.workspace = true
+clap = { workspace = true, features = ["derive"] }
+color-eyre.workspace = true
+filesystem.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio-stream = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+prost.workspace = true
+serde_yaml.workspace = true
+tonic-prost.workspace = true
+tonic = { workspace = true, features = ["transport", "codegen", "router"] }
+
+[build-dependencies]
+tonic-prost-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
