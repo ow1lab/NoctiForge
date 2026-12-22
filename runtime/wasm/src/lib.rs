@@ -6,9 +6,18 @@ use runtime_core::{Instance, InvokeRequest, InvokeResponse, Runtime, RuntimeConf
 use wasmtime::{Engine, Linker, Memory, Module, Store, TypedFunc};
 use wasmtime_wasi::{WasiCtxBuilder, p1::WasiP1Ctx};
 
-#[derive(Default)]
 pub struct WasmEngine {
-    engine: Engine,
+    engine: Result<Engine, String>,
+}
+
+impl Default for WasmEngine {
+    fn default() -> Self {
+        let mut config = wasmtime::Config::new();
+        config.consume_fuel(true);
+        Self {
+            engine: Engine::new(&config).map_err(|error| error.to_string()),
+        }
+    }
 }
 
 pub struct WasmInstance {
@@ -24,15 +33,28 @@ impl Runtime for WasmEngine {
     async fn start(&self, config: RuntimeConfig) -> Result<Box<dyn Instance>, RuntimeError> {
         let started = std::time::Instant::now();
         tracing::debug!(module_size = config.artifact.len(), "Compiling WASM module");
-        let module = Module::new(&self.engine, &config.artifact)
+        let engine = self
+            .engine
+            .as_ref()
+            .map_err(|error| RuntimeError::Start(error.clone()))?;
+        let module = Module::new(engine, &config.artifact)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;
-        let mut linker = Linker::new(&self.engine);
+        let mut linker = Linker::new(engine);
         wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |ctx| ctx)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;
         // No inherited environment, stdio, or preopened host directories.
-        let mut store = Store::new(&self.engine, WasiCtxBuilder::new().build_p1());
+        let mut store = Store::new(engine, WasiCtxBuilder::new().build_p1());
+        // Cooperative guest execution allows cancellation and bounded server shutdown,
+        // even for an infinite guest loop. Fuel is a yielding mechanism, not a quota.
+        store
+            .set_fuel(u64::MAX)
+            .map_err(|error| RuntimeError::Start(error.to_string()))?;
+        store
+            .fuel_async_yield_interval(Some(10_000))
+            .map_err(|error| RuntimeError::Start(error.to_string()))?;
         let instance = linker
-            .instantiate(&mut store, &module)
+            .instantiate_async(&mut store, &module)
+            .await
             .map_err(|e| RuntimeError::Start(format!("{e:#}")))?;
 
         // WASI reactors may export initialization separately from their handlers.
@@ -40,7 +62,9 @@ impl Runtime for WasmEngine {
             tracing::debug!("Initializing WASI reactor");
             initialize
                 .typed::<(), ()>(&store)
-                .and_then(|f| f.call(&mut store, ()))
+                .map_err(|e| RuntimeError::Start(format!("{e:#}")))?
+                .call_async(&mut store, ())
+                .await
                 .map_err(|e| RuntimeError::Start(format!("{e:#}")))?;
         }
         let memory = instance
@@ -82,7 +106,8 @@ impl Instance for WasmInstance {
             .map_err(|_| RuntimeError::Execution("request exceeds WASM32 address space".into()))?;
         let ptr = self
             .alloc
-            .call(&mut *store, len)
+            .call_async(&mut *store, len)
+            .await
             .map_err(|e| RuntimeError::Execution(format!("guest alloc failed: {e:#}")))?;
         if ptr == 0 && len != 0 {
             return Err(RuntimeError::Execution("guest allocation failed".into()));
@@ -91,7 +116,8 @@ impl Instance for WasmInstance {
             usize::try_from(ptr).map_err(|e| RuntimeError::Execution(e.to_string()))?;
         if let Err(error) = self.memory.write(&mut *store, request_start, &request) {
             self.dealloc
-                .call(&mut *store, (ptr, len))
+                .call_async(&mut *store, (ptr, len))
+                .await
                 .map_err(|e| RuntimeError::Execution(format!("guest dealloc failed: {e:#}")))?;
             return Err(RuntimeError::Execution(format!("writing request: {error}")));
         }
@@ -100,7 +126,8 @@ impl Instance for WasmInstance {
         // Do not free it again, even if the guest traps.
         let packed = self
             .run
-            .call(&mut *store, (ptr, len))
+            .call_async(&mut *store, (ptr, len))
+            .await
             .map_err(|e| RuntimeError::Execution(format!("guest run failed: {e:#}")))?;
         let [l0, l1, l2, l3, p0, p1, p2, p3] = packed.to_le_bytes();
         let len = u32::from_le_bytes([l0, l1, l2, l3]);
@@ -121,7 +148,8 @@ impl Instance for WasmInstance {
             })?
             .to_vec();
         self.dealloc
-            .call(&mut *store, (ptr, len))
+            .call_async(&mut *store, (ptr, len))
+            .await
             .map_err(|e| RuntimeError::Execution(format!("guest dealloc failed: {e:#}")))?;
         let response = InvokeResponse::decode(response.as_slice())
             .map_err(|e| RuntimeError::Execution(format!("invalid Protobuf response: {e}")))?;

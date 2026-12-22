@@ -1,0 +1,37 @@
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
+
+use clap::Parser;
+use worker::config::PoolConfig;
+
+#[derive(Debug, Parser)]
+#[command(version, about = "Local-first worker gRPC server")]
+pub struct Config {
+    #[arg(long, default_value = "127.0.0.1:50052")]
+    pub listen: SocketAddr,
+    #[arg(long, default_value = "/var/lib/noctiforge/artifact")]
+    pub storage_path: PathBuf,
+    /// Optional artifact endpoint; connected only on a local cache miss.
+    #[arg(long, env = "NOCTIFORGE_ARTIFACT_ENDPOINT")]
+    pub remote: Option<String>,
+    #[arg(long, default_value = "30", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_concurrency: u32,
+    #[arg(long, default_value = "60")]
+    pub max_idle_instances: usize,
+    #[arg(long, default_value = "300")]
+    pub idle_timeout_seconds: u64,
+    #[arg(long, default_value = "30", value_parser = clap::value_parser!(u64).range(1..))]
+    pub cleanup_interval_seconds: u64,
+    #[arg(long, default_value = "30", value_parser = clap::value_parser!(u64).range(1..))]
+    pub shutdown_timeout_seconds: u64,
+}
+
+impl Config {
+    pub fn pool(&self) -> Result<PoolConfig, std::num::TryFromIntError> {
+        Ok(PoolConfig {
+            concurrency: usize::try_from(self.max_concurrency)?,
+            max_idle_instances: self.max_idle_instances,
+            idle_timeout: Duration::from_secs(self.idle_timeout_seconds),
+            cleanup_interval: Duration::from_secs(self.cleanup_interval_seconds),
+        })
+    }
+}

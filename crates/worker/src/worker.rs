@@ -11,11 +11,31 @@ use crate::{
 pub struct Worker {
     pool: InstancePool,
     repository: Arc<dyn ArtifactRepository>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    shutdown_lock: tokio::sync::Mutex<()>,
 }
 
 impl Worker {
     pub fn new(pool: InstancePool, repository: Arc<dyn ArtifactRepository>) -> Self {
-        Self { pool, repository }
+        Self {
+            pool,
+            repository,
+            shutdown: tokio::sync::watch::channel(false).0,
+            shutdown_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Remove expired instances from the shared pool.
+    pub async fn cleanup_idle(&self) {
+        self.pool.cleanup_idle().await;
+    }
+
+    /// Stop idle instances after the transport has drained active requests.
+    pub async fn shutdown(&self) {
+        self.shutdown.send_replace(true);
+        let shutdown = self.shutdown_lock.lock().await;
+        self.pool.shutdown().await;
+        drop(shutdown);
     }
 
     /// Invokes the artifact with the given request using a pooled runtime instance.
@@ -26,6 +46,22 @@ impl Worker {
     /// runtime pool cannot execute the request.
     #[tracing::instrument(level = "debug", skip_all, fields(%artifact))]
     pub async fn invoke(
+        &self,
+        artifact: Digest,
+        request: InvokeRequest,
+    ) -> Result<InvokeResponse, WorkerError> {
+        let mut shutdown = self.shutdown.subscribe();
+        if *shutdown.borrow() {
+            return Err(WorkerError::ShuttingDown);
+        }
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => Err(WorkerError::ShuttingDown),
+            result = self.invoke_inner(artifact, request) => result,
+        }
+    }
+
+    async fn invoke_inner(
         &self,
         artifact: Digest,
         request: InvokeRequest,

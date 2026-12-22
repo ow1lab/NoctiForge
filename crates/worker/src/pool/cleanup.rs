@@ -108,7 +108,7 @@ mod tests {
                 cleanup_interval: Duration::from_secs(10),
                 ..PoolConfig::default()
             },
-            semaphore: Semaphore::new(1),
+            semaphore: Arc::new(Semaphore::new(1)),
             idle: Mutex::new(HashMap::new()),
         }
     }

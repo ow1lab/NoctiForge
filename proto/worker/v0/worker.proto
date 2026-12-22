@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package noctiforge.worker.v0;
+
+import "invocation/v0/invocation.proto";
+
+service WorkerService {
+    rpc Invoke(InvokeRequest) returns (noctiforge.invocation.v0.InvokeResponse);
+}
+
+message InvokeRequest {
+    string digest = 1;
+    noctiforge.invocation.v0.InvokeRequest invocation = 2;
+}

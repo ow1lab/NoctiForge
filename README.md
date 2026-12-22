@@ -22,6 +22,14 @@ Both `invoke` and `push` accept `NOCTIFORGE_ARTIFACT_ENDPOINT` instead of
 local development, for example `http://127.0.0.1:50051`. HTTPS uses native
 certificate roots and verifies the server certificate.
 
+## Worker gRPC service
+
+Run `cargo run -p noctiforge-worker -- --storage-path ./worker-artifacts` to expose
+local worker execution at `127.0.0.1:50052`. The service shares the existing worker
+core, artifact resolver and runtime instance pool; it does not change local CLI
+invocation. See [the worker guide](apps/worker/README.md) for all configuration
+flags, a working grpcurl example, remote artifact resolution and shutdown behavior.
+
 ## Cleaning local storage
 
 `clean` asks for confirmation before removing local blobs and manifests.
