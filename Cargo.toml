@@ -15,6 +15,7 @@ artifact-remote = { path = "artifact/remote" }
 filesystem = { path = "artifact/filesystem" }
 noctiforge-protocol = { path = "crates/protocol" }
 worker = { path = "crates/worker" }
+scheduler = { path = "crates/scheduler" }
 
 async-trait = "0.1.92"
 bytes = "1.12"

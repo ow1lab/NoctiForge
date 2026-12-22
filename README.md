@@ -30,6 +30,138 @@ core, artifact resolver and runtime instance pool; it does not change local CLI
 invocation. See [the worker guide](apps/worker/README.md) for all configuration
 flags, a working grpcurl example, remote artifact resolution and shutdown behavior.
 
+## Dynamic scheduler
+
+The optional scheduler routes digest-addressed invocations without executing
+functions or fetching artifacts. Registration is intended for a **trusted internal
+network only**: the plaintext registration and invocation endpoints have no
+authentication. Do not expose them publicly.
+
+```mermaid
+flowchart TD
+    C["gRPC clients / future HTTP or cron adapters"] -->|"digest + invocation + metadata"| S[Scheduler service]
+    S --> R["In-memory worker registry<br/>sessions, heartbeat deadlines, capacity"]
+    R --> L["Least relative utilization<br/>fair ties + atomic reservation"]
+    L -->|"forward once, reuse connection"| W1[Worker 1]
+    L -->|"forward once, reuse connection"| W2[Worker 2]
+    W1 -.->|"register / heartbeat / deregister"| R
+    W2 -.->|"register / heartbeat / deregister"| R
+    W1 --> P1["Existing instance pool + WASM runtime"]
+    W2 --> P2["Existing instance pool + WASM runtime"]
+    W1 --> A1["Artifact resolver + local cache"]
+    W2 --> A2["Artifact resolver + local cache"]
+    A1 -->|"cache miss only"| A[Artifact server]
+    A2 -->|"cache miss only"| A
+    W1 -->|"unchanged result or function problem"| S
+    W2 -->|"unchanged result or function problem"| S
+    S -->|"release reservation and return response"| C
+```
+
+### Minimal local cluster
+
+Use separate terminals, from the workspace root. Configuration follows the
+existing Clap flags, not TOML. First start the artifact server and scheduler:
+
+```sh
+# Terminal 1
+cargo run -p artifact -- --storage-path ./cluster/artifacts
+# Terminal 2
+cargo run -p noctiforge-scheduler -- --listen 127.0.0.1:50053
+# Terminal 3
+cargo run -p noctiforge-worker -- --listen 127.0.0.1:50052 \
+  --storage-path ./cluster/worker-1 --remote http://127.0.0.1:50051 \
+  --scheduler-endpoint http://127.0.0.1:50053 --worker-id worker-1 \
+  --advertise-endpoint http://127.0.0.1:50052 --max-concurrency 2
+# Terminal 4
+cargo run -p noctiforge-worker -- --listen 127.0.0.1:50054 \
+  --storage-path ./cluster/worker-2 --remote http://127.0.0.1:50051 \
+  --scheduler-endpoint http://127.0.0.1:50053 --worker-id worker-2 \
+  --advertise-endpoint http://127.0.0.1:50054 --max-concurrency 2
+```
+
+Import an ABI-compatible WASM function and publish its manifest and blob:
+
+```sh
+cargo run -p cli -- import ./function.wasm
+DIGEST='<manifest digest printed by import>'
+cargo run -p cli -- push "$DIGEST" --remote http://127.0.0.1:50051
+# Protobuf JSON bytes are base64: e30= is {}.
+grpcurl -plaintext -max-time 10 -import-path proto \
+  -proto scheduler/v0/scheduler.proto \
+  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"cluster-1"}}}' \
+  127.0.0.1:50053 noctiforge.scheduler.v0.SchedulerService/Invoke
+```
+
+Repeat requests or run them in parallel to exercise balancing. Direct worker
+invocation on ports 50052/50054 still works, and CLI `invoke` still executes locally
+without requiring a scheduler. The scheduler reuses the existing invocation
+messages and worker client; there is no server reflection.
+
+### Selection, leases, and capacity
+
+- Each worker ID has one session identifier. Replacement registration invalidates
+  old heartbeats, deregistrations, and reservation completions. Worker IDs must
+  be unique within the cluster. Heartbeat expiration uses monotonic time.
+- Workers report available permits from their existing execution semaphore every
+  five seconds by default. Registration advertises the scheduler lease timeout;
+  workers shorten their heartbeat interval to at most one third of that timeout.
+- Selection and reservation happen under one short registry lock, never during
+  network I/O. Utilization is `max(maximum - reported_available, reservations) /
+  maximum`, avoiding double-counting calls already reflected in heartbeats.
+  Equal-utilization workers are chosen least-recently selected first.
+- Scheduler-owned reservations cannot exceed registered maximum concurrency.
+  Reports remain advisory: direct traffic and stale reports can still cause
+  waiting in the worker's authoritative pool. There is no second instance pool.
+- Expired and saturated workers are excluded immediately during selection.
+  The cleanup timer also removes expired records. With no compatible online
+  workers the scheduler returns `UNAVAILABLE`; saturation returns
+  `RESOURCE_EXHAUSTED`. Invalid input returns `INVALID_ARGUMENT`.
+- Reservations are released on success, error, deadline, and cancellation.
+  Forwarding preserves digest, payload, context, gRPC metadata, worker statuses,
+  and function-level problems, using the shorter of the client deadline and
+  scheduler timeout. Calls are **never retried after dispatch**; cancellation or
+  a lost response does not imply the function did not execute.
+- Worker connection attempts/RPCs are bounded. Failure backoff grows from one to
+  thirty seconds; attempts continue while the worker runs. An unknown session
+  triggers re-registration, including after scheduler restart. Scheduler outages
+  never stop direct worker execution.
+- SIGINT/SIGTERM stop acceptance and drain calls within a bounded grace period.
+  Workers stop/join their registration task and attempt bounded deregistration.
+  Scheduler cleanup runs in its server loop and ends with it.
+
+Scheduler flags: `--listen` (127.0.0.1:50053),
+`--heartbeat-timeout-seconds` (15), `--cleanup-interval-seconds` (5),
+`--invocation-timeout-seconds` (30), `--shutdown-timeout-seconds` (30).
+Timer values must be positive. Worker registration is enabled only with
+`--scheduler-endpoint` (or `NOCTIFORGE_SCHEDULER_ENDPOINT`), `--worker-id`, and
+`--advertise-endpoint`; the advertised URL must be reachable by the scheduler
+and may differ from the listen address. `--heartbeat-interval-seconds` defaults
+to 5. Use `RUST_LOG=debug` for diagnostics.
+
+To test expiration, abruptly stop a worker and wait over 15 seconds; it will no
+longer be selected. To test recovery, restart the scheduler while workers remain
+running; they will reconnect and re-register automatically. To test cached
+execution, invoke on both workers, stop the artifact server, and invoke again.
+
+**Current limits:** single scheduler, in-memory registration only; no queues,
+deployment/name/route registry, locality, autoscaling, or exactly-once semantics.
+Digest-only calls contain no trustworthy runtime hint, so runtime compatibility
+is deferred to the worker rather than assuming every worker supports every
+runtime. The core supports runtime filtering when a caller knows the runtime;
+heterogeneous fleets may return unsupported-runtime errors until trustworthy
+runtime metadata becomes available. Registration is not an authentication token.
+
+Tests include deterministic lease expiry, session isolation, fair utilization,
+concurrent reservations, forwarding failures/problems, timeouts/cancellation,
+and a real-WASM two-worker cluster that re-registers after scheduler restart:
+
+```sh
+cargo test -p scheduler -p noctiforge-scheduler -p noctiforge-worker
+cargo test -p cli
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets
+```
+
 ## Cleaning local storage
 
 `clean` asks for confirmation before removing local blobs and manifests.

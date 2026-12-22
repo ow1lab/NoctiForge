@@ -40,6 +40,12 @@ impl InstancePool {
         }
     }
 
+    /// Capacity currently available in the execution semaphore.
+    #[must_use]
+    pub fn available_capacity(&self) -> usize {
+        self.semaphore.available_permits()
+    }
+
     /// Invokes an instance for the given pool key.
     ///
     /// # Errors

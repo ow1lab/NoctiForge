@@ -23,6 +23,16 @@ pub struct Config {
     pub cleanup_interval_seconds: u64,
     #[arg(long, default_value = "30", value_parser = clap::value_parser!(u64).range(1..))]
     pub shutdown_timeout_seconds: u64,
+    /// Optional internal scheduler endpoint.
+    #[arg(long, env = "NOCTIFORGE_SCHEDULER_ENDPOINT", requires_all = ["worker_id", "advertise_endpoint"])]
+    pub scheduler_endpoint: Option<String>,
+    #[arg(long, requires = "scheduler_endpoint")]
+    pub worker_id: Option<String>,
+    /// Reachable advertised address, not the bind address.
+    #[arg(long, requires = "scheduler_endpoint")]
+    pub advertise_endpoint: Option<String>,
+    #[arg(long, default_value = "5", value_parser = clap::value_parser!(u64).range(1..))]
+    pub heartbeat_interval_seconds: u64,
 }
 
 impl Config {

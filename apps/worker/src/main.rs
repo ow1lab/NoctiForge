@@ -1,5 +1,6 @@
 mod config;
 mod error;
+mod scheduler;
 mod service;
 
 use std::{sync::Arc, time::Duration};
@@ -91,6 +92,29 @@ async fn main() -> color_eyre::Result<()> {
         .with_writer(std::io::stderr)
         .try_init()
         .map_err(|error| color_eyre::eyre::eyre!("Logging initialization failed: {error}"))?;
+    let registration = if let Some(endpoint) = &config.scheduler_endpoint {
+        let worker_id = config
+            .worker_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                color_eyre::eyre::eyre!("--worker-id is required with scheduler connectivity")
+            })?;
+        let advertised = config.advertise_endpoint.clone().ok_or_else(|| {
+            color_eyre::eyre::eyre!("--advertise-endpoint is required with scheduler connectivity")
+        })?;
+        tonic::transport::Endpoint::from_shared(advertised.clone())?;
+        Some(scheduler::Registration {
+            endpoint: tonic::transport::Endpoint::from_shared(endpoint.clone())?
+                .connect_timeout(Duration::from_secs(3)),
+            worker_id,
+            advertise_endpoint: advertised,
+            maximum: config.max_concurrency,
+            interval: Duration::from_secs(config.heartbeat_interval_seconds),
+        })
+    } else {
+        None
+    };
     let local = Arc::new(FilesystemRepository::new(config.storage_path.clone()).await?);
     let pool_config = config.pool()?;
     let remote = config
@@ -108,16 +132,29 @@ async fn main() -> color_eyre::Result<()> {
     ));
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "Worker server listening");
-    serve(
+    let (stop_registration, stopped) = tokio::sync::watch::channel(false);
+    let registration_task = registration
+        .map(|registration| tokio::spawn(registration.run(Arc::clone(&worker), stopped)));
+    let result = serve(
         listener,
         worker,
         interval,
         Duration::from_secs(config.shutdown_timeout_seconds),
-        shutdown_signal(),
+        async {
+            shutdown_signal().await;
+            stop_registration.send_replace(true);
+        },
     )
-    .await?;
+    .await;
+    stop_registration.send_replace(true);
+    if let Some(task) = registration_task {
+        let _ = task.await;
+    }
+    result?;
     Ok(())
 }
 
+#[cfg(test)]
+mod cluster_tests;
 #[cfg(test)]
 mod tests;

@@ -25,6 +25,12 @@ impl Worker {
         }
     }
 
+    /// Available execution slots from the existing instance pool.
+    #[must_use]
+    pub fn available_capacity(&self) -> usize {
+        self.pool.available_capacity()
+    }
+
     /// Remove expired instances from the shared pool.
     pub async fn cleanup_idle(&self) {
         self.pool.cleanup_idle().await;

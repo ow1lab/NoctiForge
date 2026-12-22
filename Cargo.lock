@@ -1495,6 +1495,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "noctiforge-scheduler"
+version = "0.1.0"
+dependencies = [
+ "artifact-core",
+ "clap",
+ "color-eyre",
+ "noctiforge-protocol",
+ "scheduler",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "noctiforge-worker"
 version = "0.1.0"
 dependencies = [
@@ -1506,6 +1522,7 @@ dependencies = [
  "color-eyre",
  "filesystem",
  "noctiforge-protocol",
+ "noctiforge-scheduler",
  "prost",
  "runtime-core",
  "runtime-wasm",
@@ -2049,6 +2066,14 @@ name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
+name = "scheduler"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "scopeguard"
