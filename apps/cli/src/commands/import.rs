@@ -11,7 +11,7 @@ use tokio::{fs, task};
 
 pub async fn run(path: &PathBuf) -> Result {
     let content = compress_file(path).await?;
-    let artifact = FilesystemRepository::new("/var/lib/noctiforge".into()).await?;
+    let artifact = FilesystemRepository::new("/var/lib/noctiforge/cli".into()).await?;
 
     let (blob_digest, size) = artifact.put_blob(content).await?;
 
