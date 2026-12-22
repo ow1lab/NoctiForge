@@ -9,6 +9,7 @@ use runtime_wasm::WasmEngine;
 use worker::{pool::InstancePool, registry::RuntimeRegistry, worker::Worker};
 
 pub async fn run(digest: &Digest, payload: &str) -> Result {
+    tracing::info!(%digest, "Invoking artifact");
     let mut runtimes = RuntimeRegistry::default();
     runtimes.register(RuntimeKind::Wasm, WasmEngine::default());
 
@@ -40,6 +41,7 @@ pub async fn run(digest: &Digest, payload: &str) -> Result {
             let mut stdout = std::io::stdout().lock();
             stdout.write_all(&output)?;
             stdout.flush()?;
+            tracing::info!(%digest, "Invocation completed");
             Ok(())
         }
         Some(InvocationResult::Problem(problem)) => {

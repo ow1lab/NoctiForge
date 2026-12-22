@@ -8,6 +8,9 @@ artifact-core.workspace = true
 clap = { workspace = true, features = ["derive"] }
 color-eyre.workspace = true
 filesystem.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio-stream = { workspace = true, features = ["net"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 prost.workspace = true
 serde_yaml.workspace = true

@@ -16,8 +16,10 @@ pub struct PushArgs {
 }
 
 pub async fn run(args: &PushArgs) -> Result<()> {
+    tracing::info!(digest = %args.digest, "Loading local artifact");
     let artifact = LocalArtifact::load(args.digest).await?;
     artifact.validate()?;
+    tracing::info!(digest = %args.digest, "Local artifact validated");
     let digest = artifact.upload(&args.remote).await?;
 
     println!("{digest}");
@@ -69,11 +71,15 @@ impl LocalArtifact {
     }
 
     async fn upload(self, remote: &str) -> Result<String> {
+        tracing::info!("Connecting to artifact server");
         let mut client = ArtifactServiceClient::connect(remote.to_owned())
             .await
             .wrap_err_with(|| format!("Failed to connect to artifact server at {remote}"))?;
 
+        tracing::info!("Connected to artifact server");
+
         // The server requires the referenced blob to exist before storing the manifest.
+        tracing::info!(digest = %self.manifest.main.digest, size = self.manifest.main.size, "Uploading blob");
         let response = client
             .put_blob(PutBlobRequest {
                 content: self.blob.into(),
@@ -86,6 +92,8 @@ impl LocalArtifact {
             "Artifact server returned an unexpected blob digest"
         );
 
+        tracing::info!(digest = %self.manifest.main.digest, "Blob uploaded");
+        tracing::info!(digest = %self.digest, "Uploading manifest");
         let response = client
             .put_manifest(PutManifestRequest {
                 content: self.manifest_content,
@@ -98,6 +106,7 @@ impl LocalArtifact {
             "Artifact server returned an unexpected manifest digest"
         );
 
+        tracing::info!(digest = %self.digest, "Artifact pushed");
         Ok(response.digest)
     }
 }
