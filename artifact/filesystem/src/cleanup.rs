@@ -1,0 +1,116 @@
+//! Local-only cleanup. No repository trait or remote client is involved.
+
+use std::{io, path::PathBuf};
+
+use rustix::{
+    fd::AsFd,
+    fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat, unlinkat},
+    io::Errno,
+};
+
+use crate::{BLOB_PATH, MANIFEST_PATH};
+
+/// File counts and logical file bytes removed (or eligible in a dry run).
+///
+/// Symlinks count as files but contribute no reclaimed bytes. Filesystem block
+/// allocation, compression and hard links may change actual physical space freed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CleanupReport {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Cleans only `blob/` and `manifest/`, preserving the repository root.
+///
+/// This component never creates a missing repository or contacts a remote.
+/// Callers are responsible for confirmation and warning users that unpushed
+/// artifacts may be permanently lost. Run cleanup without concurrent imports.
+pub struct LocalCleanup {
+    root: PathBuf,
+}
+
+impl LocalCleanup {
+    #[must_use]
+    pub const fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// Removes managed artifacts, or reports them without mutation in a dry run.
+    ///
+    /// This is a blocking filesystem operation. Async callers should use a
+    /// blocking task. Directory traversal is anchored to open directory handles;
+    /// symlinks are never opened, including symlinks at managed directory roots.
+    ///
+    /// # Errors
+    /// Returns filesystem errors, including a symlink used as repository root.
+    pub fn clean(&self, dry_run: bool) -> io::Result<CleanupReport> {
+        tracing::debug!(path = %self.root.display(), dry_run, "Scanning managed artifact storage");
+        let root = match open(&self.root, directory_flags(), Mode::empty()) {
+            Ok(root) => root,
+            Err(Errno::NOENT) => {
+                tracing::debug!(path = %self.root.display(), "Artifact repository does not exist; nothing to clean");
+                return Ok(CleanupReport::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut report = CleanupReport::default();
+        for name in [BLOB_PATH, MANIFEST_PATH] {
+            clean_entry(&root, name, dry_run, &mut report)?;
+        }
+        if dry_run {
+            tracing::debug!(
+                files = report.files,
+                bytes = report.bytes,
+                "Local cleanup preview completed"
+            );
+        } else {
+            tracing::info!(
+                files = report.files,
+                bytes = report.bytes,
+                "Local artifact cleanup completed"
+            );
+        }
+        Ok(report)
+    }
+}
+
+fn directory_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+fn clean_entry<F: AsFd, P: rustix::path::Arg + Copy>(
+    parent: F,
+    name: P,
+    dry_run: bool,
+    report: &mut CleanupReport,
+) -> io::Result<()> {
+    let stat = match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    if kind == FileType::Directory {
+        let directory = openat(&parent, name, directory_flags(), Mode::empty())?;
+        for entry in Dir::read_from(&directory)? {
+            let entry = entry?;
+            let child = entry.file_name();
+            if child.to_bytes() != b"." && child.to_bytes() != b".." {
+                clean_entry(&directory, child, dry_run, report)?;
+            }
+        }
+        if !dry_run {
+            unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
+        }
+    } else {
+        if !dry_run {
+            // unlinkat removes the entry itself, never a symlink's target.
+            unlinkat(&parent, name, AtFlags::empty())?;
+        }
+        report.files = report.files.saturating_add(1);
+        if kind == FileType::RegularFile {
+            report.bytes = report.bytes.saturating_add(stat.st_size.cast_unsigned());
+        }
+    }
+    Ok(())
+}

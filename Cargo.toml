@@ -11,6 +11,7 @@ resolver = "3"
 runtime-core = { path = "runtime/core" }
 runtime-wasm = { path = "runtime/wasm" }
 artifact-core = { path = "artifact/core" }
+artifact-remote = { path = "artifact/remote" }
 filesystem = { path = "artifact/filesystem" }
 noctiforge-protocol = { path = "crates/protocol" }
 worker = { path = "crates/worker" }

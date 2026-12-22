@@ -22,6 +22,8 @@ pub struct WasmInstance {
 #[async_trait]
 impl Runtime for WasmEngine {
     async fn start(&self, config: RuntimeConfig) -> Result<Box<dyn Instance>, RuntimeError> {
+        let started = std::time::Instant::now();
+        tracing::debug!(module_size = config.artifact.len(), "Compiling WASM module");
         let module = Module::new(&self.engine, &config.artifact)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;
         let mut linker = Linker::new(&self.engine);
@@ -35,6 +37,7 @@ impl Runtime for WasmEngine {
 
         // WASI reactors may export initialization separately from their handlers.
         if let Some(initialize) = instance.get_func(&mut store, "_initialize") {
+            tracing::debug!("Initializing WASI reactor");
             initialize
                 .typed::<(), ()>(&store)
                 .and_then(|f| f.call(&mut store, ()))
@@ -52,6 +55,10 @@ impl Runtime for WasmEngine {
         let dealloc = instance
             .get_typed_func(&mut store, "dealloc")
             .map_err(|e| RuntimeError::Start(format!("invalid dealloc export: {e:#}")))?;
+        tracing::debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "WASM instance initialized and ABI exports validated"
+        );
         Ok(Box::new(WasmInstance {
             store: Mutex::new(store),
             memory,
@@ -70,6 +77,7 @@ impl Instance for WasmInstance {
             .get_mut()
             .map_err(|e| RuntimeError::Execution(e.to_string()))?;
         let request = payload.encode_to_vec();
+        tracing::debug!(request_size = request.len(), "Calling WASM handler");
         let len = u32::try_from(request.len())
             .map_err(|_| RuntimeError::Execution("request exceeds WASM32 address space".into()))?;
         let ptr = self
@@ -122,10 +130,15 @@ impl Instance for WasmInstance {
                 "guest response is missing result".into(),
             ));
         }
+        tracing::debug!(
+            response_size = response_len,
+            "WASM handler response decoded"
+        );
         Ok(response)
     }
 
     async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
+        tracing::debug!("Stopping WASM instance");
         Ok(())
     }
 }

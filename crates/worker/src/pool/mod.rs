@@ -27,6 +27,11 @@ pub struct InstancePool {
 impl InstancePool {
     #[must_use]
     pub fn new(registry: Arc<RuntimeRegistry>, config: PoolConfig) -> Self {
+        tracing::debug!(
+            concurrency = config.concurrency,
+            max_idle_instances = config.max_idle_instances,
+            "Creating runtime instance pool"
+        );
         Self {
             registry,
             semaphore: Semaphore::new(config.concurrency),
@@ -45,6 +50,7 @@ impl InstancePool {
         config: RuntimeConfig,
         payload: InvokeRequest,
     ) -> Result<InvokeResponse, RuntimeError> {
+        tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Waiting for invocation capacity");
         let _permit = self
             .semaphore
             .acquire()
@@ -62,6 +68,7 @@ impl InstancePool {
                 Ok(result)
             }
             Err(error) => {
+                tracing::warn!(artifact = %key.artifact, runtime = ?key.runtime, "Invocation failed; discarding runtime instance");
                 if let Err(stop_error) = instance.stop().await {
                     tracing::warn!(%stop_error, "Failed to stop instance");
                 }
@@ -81,6 +88,7 @@ impl InstancePool {
         if let Some(instances) = idle.get_mut(key)
             && let Some(instance) = instances.pop()
         {
+            tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Reusing idle runtime instance");
             return Ok(instance.instance);
         }
         drop(idle);
@@ -89,7 +97,11 @@ impl InstancePool {
             RuntimeError::Start(format!("Unsupported runtime: {:?}", key.runtime))
         })?;
 
-        runtime.start(config).await
+        let started = std::time::Instant::now();
+        tracing::info!(artifact = %key.artifact, runtime = ?key.runtime, "Starting runtime instance");
+        let instance = runtime.start(config).await?;
+        tracing::info!(artifact = %key.artifact, runtime = ?key.runtime, elapsed_ms = started.elapsed().as_millis(), "Runtime instance ready");
+        Ok(instance)
     }
 
     async fn release(&self, key: PoolKey, instance: Box<dyn Instance>) -> Result<(), RuntimeError> {
@@ -98,6 +110,7 @@ impl InstancePool {
         let count: usize = idle.values().map(Vec::len).sum();
 
         if count < self.config.max_idle_instances {
+            tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Returning runtime instance to idle pool");
             idle.entry(key).or_default().push(IdleInstance {
                 instance,
                 last_used: Instant::now(),
@@ -107,6 +120,7 @@ impl InstancePool {
         }
 
         drop(idle);
+        tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Idle pool full; stopping runtime instance");
         instance.stop().await
     }
 }

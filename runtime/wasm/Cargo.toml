@@ -9,6 +9,7 @@ noctiforge-protocol.workspace = true
 prost.workspace = true
 runtime-core.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 tokio = { workspace = true, features = ["full"] }
 wasmtime.workspace = true
 wasmtime-wasi = { workspace = true, features = ["p1"] }

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 artifact-core.workspace = true
+artifact-remote.workspace = true
 bytes.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 color-eyre.workspace = true
@@ -19,6 +20,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zstd.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

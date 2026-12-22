@@ -1,9 +1,6 @@
-use std::path::PathBuf;
-
-use artifact_core::Digest;
 use clap::{Parser, Subcommand};
 
-use crate::commands::push::PushArgs;
+use crate::commands::{clean::CleanArgs, import::ImportArgs, invoke::InvokeArgs, push::PushArgs};
 
 mod commands;
 
@@ -16,9 +13,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    Import { path: PathBuf },
-    Invoke { digest: Digest, payload: String },
+    Import(ImportArgs),
+    Invoke(InvokeArgs),
     Push(PushArgs),
+    Clean(CleanArgs),
 }
 
 #[tokio::main]
@@ -36,8 +34,101 @@ async fn main() -> color_eyre::Result<()> {
         .map_err(|err| color_eyre::eyre::eyre!("Failed to initialize logging: {err}"))?;
 
     match &cli.command {
-        Commands::Import { path } => commands::import::run(path).await,
-        Commands::Invoke { digest, payload } => commands::invoke::run(digest, payload).await,
+        Commands::Import(args) => commands::import::run(args).await,
+        Commands::Invoke(args) => commands::invoke::run(args).await,
         Commands::Push(args) => commands::push::run(args).await,
+        Commands::Clean(args) => commands::clean::run(args).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn invoke_accepts_optional_remote() {
+        let digest = artifact_core::Digest::new(b"manifest").to_string();
+        let cli = Cli::try_parse_from(["noctiforge", "invoke", &digest, "{}"]).unwrap();
+        let Commands::Invoke(args) = cli.command else {
+            panic!("expected invoke")
+        };
+        assert_eq!(args.payload, "{}");
+        assert_eq!(
+            args.remote.remote,
+            std::env::var("NOCTIFORGE_ARTIFACT_ENDPOINT").ok()
+        );
+        let cli = Cli::try_parse_from([
+            "noctiforge",
+            "invoke",
+            &digest,
+            "{}",
+            "--remote",
+            "https://artifact.example.com",
+        ])
+        .unwrap();
+        let Commands::Invoke(args) = cli.command else {
+            panic!("expected invoke")
+        };
+        assert_eq!(args.remote.remote.as_deref(), Some("https://artifact.example.com"));
+        let command = Cli::command();
+        let invoke = command.find_subcommand("invoke").unwrap();
+        let remote = invoke
+            .get_arguments()
+            .find(|arg| arg.get_id() == "remote")
+            .unwrap();
+        assert_eq!(
+            remote.get_env(),
+            Some(std::ffi::OsStr::new("NOCTIFORGE_ARTIFACT_ENDPOINT"))
+        );
+    }
+
+    #[test]
+    fn push_requires_remote() {
+        let digest = artifact_core::Digest::new(b"manifest").to_string();
+        let cli = Cli::try_parse_from([
+            "noctiforge", "push", &digest, "--remote", "https://artifact.example.com",
+        ]).unwrap();
+        let Commands::Push(args) = cli.command else {
+            panic!("expected push")
+        };
+        assert_eq!(args.remote.remote.as_deref(), Some("https://artifact.example.com"));
+
+        let command = Cli::command();
+        let push = command.find_subcommand("push").unwrap();
+        let remote = push.get_arguments().find(|arg| arg.get_id() == "remote").unwrap();
+        assert!(remote.is_required_set());
+        assert_eq!(remote.get_env(), Some(std::ffi::OsStr::new("NOCTIFORGE_ARTIFACT_ENDPOINT")));
+        assert_eq!(
+            Cli::try_parse_from(["noctiforge", "push", &digest]).is_ok(),
+            std::env::var_os("NOCTIFORGE_ARTIFACT_ENDPOINT").is_some()
+        );
+    }
+
+    #[test]
+    fn clean_accepts_safety_flags() {
+        for (flags, dry_run, yes) in [
+            (vec![], false, false),
+            (vec!["--dry-run"], true, false),
+            (vec!["--yes"], false, true),
+            (vec!["--dry-run", "--yes"], true, true),
+        ] {
+            let cli =
+                Cli::try_parse_from(["noctiforge", "clean"].into_iter().chain(flags)).unwrap();
+            let Commands::Clean(args) = cli.command else {
+                panic!("expected clean")
+            };
+            assert_eq!(args.dry_run, dry_run);
+            assert_eq!(args.yes, yes);
+        }
+        assert!(
+            Cli::try_parse_from([
+                "noctiforge",
+                "clean",
+                "--remote",
+                "https://artifact.example.com"
+            ])
+            .is_err()
+        );
     }
 }
