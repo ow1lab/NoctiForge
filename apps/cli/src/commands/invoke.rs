@@ -18,9 +18,8 @@ pub struct InvokeArgs {
     pub digest: Digest,
     pub payload: String,
 
-    /// Retrieve missing artifacts from this server; execution remains local.
-    #[arg(long, env = "NOCTIFORGE_ARTIFACT_ENDPOINT")]
-    pub remote: Option<String>,
+    #[command(flatten)]
+    pub remote: super::remote::RemoteArgs,
 }
 
 pub async fn run(args: &InvokeArgs) -> Result {
@@ -42,6 +41,7 @@ pub async fn run(args: &InvokeArgs) -> Result {
     let filesystem =
         Arc::new(FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?);
     let remote = args
+        .remote
         .remote
         .as_ref()
         .map(|endpoint| -> Arc<dyn ArtifactRepository> {

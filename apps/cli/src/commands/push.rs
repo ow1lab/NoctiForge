@@ -11,16 +11,19 @@ use noctiforge_protocol::artifact::{
 pub struct PushArgs {
     pub digest: Digest,
 
-    #[arg(long, env = "NOCTIFORGE_ARTIFACT_ENDPOINT")]
-    pub remote: String,
+    #[command(flatten)]
+    pub remote: super::remote::RemoteArgs<true>,
 }
 
 pub async fn run(args: &PushArgs) -> Result<()> {
+    let remote = args.remote.remote.as_deref().ok_or_else(|| {
+        color_eyre::eyre::eyre!("--remote or NOCTIFORGE_ARTIFACT_ENDPOINT is required for push")
+    })?;
     tracing::info!(digest = %args.digest, "Loading local artifact");
     let artifact = LocalArtifact::load(args.digest).await?;
     artifact.validate()?;
     tracing::info!(digest = %args.digest, "Local artifact validated");
-    let digest = artifact.upload(&args.remote).await?;
+    let digest = artifact.upload(remote).await?;
 
     println!("{digest}");
     Ok(())
