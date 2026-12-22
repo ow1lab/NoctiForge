@@ -5,17 +5,17 @@ edition = "2024"
 
 [dependencies]
 artifact-core.workspace = true
-color-eyre = "0.6"
+color-eyre.workspace = true
 runtime-core.workspace = true
-thiserror = "2.0"
-tokio = { version = "1.54", features = ["sync", "time"] }
-tracing = "0.1.44"
-zstd = "0.14"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
-async-trait = "0.1"
+async-trait.workspace = true
 noctiforge-protocol.workspace = true
-tokio = { version = "1.54", features = ["macros", "rt", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]
 workspace = true

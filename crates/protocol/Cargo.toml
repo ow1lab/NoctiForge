@@ -4,17 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-prost = "0.14"
-tonic-prost = "0.14"
+prost.workspace = true
+tonic-prost.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tonic = "0.14"
+tonic = { workspace = true, features = ["default"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+tonic = { workspace = true, features = ["codegen"] }
 
 [build-dependencies]
-tonic-prost-build = "0.14"
+tonic-prost-build.workspace = true
 
 [lints]
 workspace = true

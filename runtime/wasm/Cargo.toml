@@ -4,18 +4,18 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-async-trait = "0.1.92"
+async-trait.workspace = true
 noctiforge-protocol.workspace = true
-prost = "0.14"
+prost.workspace = true
 runtime-core.workspace = true
-thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["full"] }
-wasmtime = "50.0.2"
-wasmtime-wasi = { version = "50.0.2", default-features = false, features = ["p1"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["full"] }
+wasmtime.workspace = true
+wasmtime-wasi = { workspace = true, features = ["p1"] }
 
 [dev-dependencies]
-tempfile = "3.27.0"
-wat = "1.263.0"
+tempfile.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true
