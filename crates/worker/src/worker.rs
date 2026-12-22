@@ -24,14 +24,18 @@ impl Worker {
     ///
     /// Returns an error if fetching the artifact manifest or blob fails, or if the
     /// runtime pool cannot execute the request.
+    #[tracing::instrument(level = "debug", skip_all, fields(%artifact))]
     pub async fn invoke(
         &self,
         artifact: Digest,
         request: InvokeRequest,
     ) -> Result<InvokeResponse, WorkerError> {
+        let started = std::time::Instant::now();
+        tracing::debug!(%artifact, "Resolving invocation artifacts");
         let metadata = self.repository.get_manifest(&artifact).await?;
         let blob = self.repository.get_blob(&metadata.main.digest).await?;
         let blob = if metadata.main.media_type == "application/wasm+zstd" {
+            tracing::debug!(%artifact, compressed_size = blob.len(), "Decompressing WASM artifact");
             tokio::task::spawn_blocking(move || zstd::stream::decode_all(blob.as_ref()))
                 .await
                 .map_err(|error| {
@@ -52,7 +56,11 @@ impl Worker {
             artifact,
         };
 
+        tracing::info!(%artifact, runtime = ?key.runtime, "Executing artifact locally");
+        tracing::debug!(%artifact, module_size = blob.len(), "Artifact prepared for execution");
         let runtime = runtime_core::RuntimeConfig { artifact: blob };
-        Ok(self.pool.invoke(key, runtime, request).await?)
+        let response = self.pool.invoke(key, runtime, request).await?;
+        tracing::debug!(%artifact, elapsed_ms = started.elapsed().as_millis(), "Worker invocation finished");
+        Ok(response)
     }
 }

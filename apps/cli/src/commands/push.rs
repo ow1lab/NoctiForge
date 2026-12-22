@@ -45,6 +45,7 @@ impl LocalArtifact {
             .await
             .wrap_err("Failed to load local blob")?;
         let manifest_content = serde_yaml::to_string(&manifest)?.into_bytes();
+        tracing::debug!(%digest, blob_digest = %manifest.main.digest, blob_size = blob.len(), manifest_size = manifest_content.len(), "Loaded artifact for publication");
 
         Ok(Self {
             digest,
@@ -71,6 +72,7 @@ impl LocalArtifact {
     }
 
     async fn upload(self, remote: &str) -> Result<String> {
+        let started = std::time::Instant::now();
         tracing::info!("Connecting to artifact server");
         let mut client = ArtifactServiceClient::connect(remote.to_owned())
             .await
@@ -106,7 +108,7 @@ impl LocalArtifact {
             "Artifact server returned an unexpected manifest digest"
         );
 
-        tracing::info!(digest = %self.digest, "Artifact pushed");
+        tracing::info!(digest = %self.digest, elapsed_ms = started.elapsed().as_millis(), "Artifact pushed");
         Ok(response.digest)
     }
 }

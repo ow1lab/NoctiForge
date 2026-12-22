@@ -20,6 +20,12 @@ impl InstancePool {
             });
         }
 
+        if !expired.is_empty() {
+            tracing::info!(
+                count = expired.len(),
+                "Stopping expired idle runtime instances"
+            );
+        }
         for idle in expired {
             if let Err(error) = idle.instance.stop().await {
                 tracing::warn!(%error, "Failed to stop idle instance");
@@ -28,6 +34,7 @@ impl InstancePool {
     }
 
     pub async fn run_cleanup(self: Arc<Self>) {
+        tracing::debug!(interval = ?self.config.cleanup_interval, idle_timeout = ?self.config.idle_timeout, "Starting idle instance cleanup loop");
         let mut interval = tokio::time::interval(self.config.cleanup_interval);
 
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

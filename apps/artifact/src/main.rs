@@ -35,46 +35,61 @@ impl Artifact {
 
 #[tonic::async_trait]
 impl ArtifactService for Artifact {
+    #[tracing::instrument(level = "debug", skip_all)]
     async fn put_blob(
         &self,
         request: Request<PutBlobRequest>,
     ) -> Result<Response<PutBlobResponse>, Status> {
         let request = request.into_inner();
 
-        let (digest, _) = self
+        tracing::debug!(size = request.content.len(), "Receiving blob upload");
+        let (digest, size) = self
             .repository
             .put_blob(request.content.into())
             .await
             .map_err(|err| Status::internal(err.to_string()))?;
 
+        tracing::info!(%digest, size, "Artifact server stored blob");
         Ok(Response::new(PutBlobResponse {
             digest: digest.to_string(),
         }))
     }
 
+    #[tracing::instrument(level = "debug", skip_all)]
     async fn get_blob(
         &self,
         request: Request<GetBlobRequest>,
     ) -> Result<Response<GetBlobResponse>, Status> {
         let request = request.into_inner();
 
+        let digest: Digest = request
+            .digest
+            .parse()
+            .map_err(|err: ArtifactError| Status::invalid_argument(err.to_string()))?;
+        tracing::debug!(%digest, "Looking up requested blob");
         let content = self
             .repository
-            .get_blob(&Digest::new(request.digest.as_bytes()))
+            .get_blob(&digest)
             .await
-            .map_err(|err| Status::internal(err.to_string()))?;
+            .map_err(|err| match err {
+                ArtifactError::NotFound(_) => Status::not_found(err.to_string()),
+                _ => Status::internal(err.to_string()),
+            })?;
 
+        tracing::info!(%digest, size = content.len(), "Artifact server serving blob");
         Ok(Response::new(GetBlobResponse {
             content: content.into(),
         }))
     }
 
+    #[tracing::instrument(level = "debug", skip_all)]
     async fn put_manifest(
         &self,
         request: Request<PutManifestRequest>,
     ) -> Result<Response<PutManifestResponse>, Status> {
         let request = request.into_inner();
 
+        tracing::debug!(size = request.content.len(), "Receiving manifest upload");
         let manifest: ArtifactManifest = serde_yaml::from_slice(&request.content)
             .map_err(|err| Status::invalid_argument(format!("Invalid manifest: {err}")))?;
 
@@ -87,11 +102,13 @@ impl ArtifactService for Artifact {
                 _ => Status::internal(err.to_string()),
             })?;
 
+        tracing::info!(%digest, "Artifact server stored manifest");
         Ok(Response::new(PutManifestResponse {
             digest: digest.to_string(),
         }))
     }
 
+    #[tracing::instrument(level = "debug", skip_all)]
     async fn get_manifest(
         &self,
         request: Request<GetManifestRequest>,
@@ -102,6 +119,7 @@ impl ArtifactService for Artifact {
             .parse()
             .map_err(|err: ArtifactError| Status::invalid_argument(err.to_string()))?;
 
+        tracing::debug!(%digest, "Looking up requested manifest");
         let manifest = self
             .repository
             .get_manifest(&digest)
@@ -114,6 +132,7 @@ impl ArtifactService for Artifact {
             .map_err(|err| Status::internal(err.to_string()))?
             .into_bytes();
 
+        tracing::info!(%digest, size = content.len(), "Artifact server serving manifest");
         Ok(Response::new(GetManifestResponse { content }))
     }
 }
@@ -156,8 +175,12 @@ async fn main() -> color_eyre::Result<()> {
         .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
         .await?;
 
+    tracing::info!("Artifact server stopped");
     Ok(())
 }
+
+#[cfg(test)]
+mod workflow_tests;
 
 #[cfg(test)]
 // Assertions should fail the test, while `?` propagates setup errors.
@@ -166,6 +189,32 @@ mod tests {
     use super::*;
     use artifact_core::manifest::{Descriptor, RuntimeSpec};
     use filesystem::FilesystemRepository;
+
+    #[tokio::test]
+    async fn get_blob_parses_digest_and_reports_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let repository = Arc::new(FilesystemRepository::new(root.path().to_path_buf()).await?);
+        let (digest, _) = repository.put_blob(b"module".as_slice().into()).await?;
+        let service = Artifact::new(repository);
+        let response = service
+            .get_blob(Request::new(GetBlobRequest {
+                digest: digest.to_string(),
+            }))
+            .await?
+            .into_inner();
+        assert_eq!(response.content, b"module");
+        for (digest, expected) in [
+            ("invalid".to_owned(), tonic::Code::InvalidArgument),
+            (Digest::new(b"missing").to_string(), tonic::Code::NotFound),
+        ] {
+            let error = service
+                .get_blob(Request::new(GetBlobRequest { digest }))
+                .await
+                .err();
+            assert_eq!(error.map(|status| status.code()), Some(expected));
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn put_manifest_stores_manifest() -> Result<(), Box<dyn std::error::Error>> {

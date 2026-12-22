@@ -1,6 +1,11 @@
-use std::{io::Write, sync::Arc};
+use std::{
+    io::{self, IsTerminal, Write},
+    sync::Arc,
+};
 
-use artifact_core::Digest;
+use artifact_core::{ArtifactRepository, ArtifactResolver, Digest};
+use artifact_remote::RemoteRepository;
+use clap::Args;
 use color_eyre::eyre::{Result, eyre};
 use filesystem::FilesystemRepository;
 use noctiforge_protocol::invocation::invoke_response::Result as InvocationResult;
@@ -8,7 +13,19 @@ use runtime_core::{Context, InvokeRequest, RuntimeKind};
 use runtime_wasm::WasmEngine;
 use worker::{pool::InstancePool, registry::RuntimeRegistry, worker::Worker};
 
-pub async fn run(digest: &Digest, payload: &str) -> Result {
+#[derive(Debug, Args)]
+pub struct InvokeArgs {
+    pub digest: Digest,
+    pub payload: String,
+
+    /// Retrieve missing artifacts from this server; execution remains local.
+    #[arg(long, env = "NOCTIFORGE_ARTIFACT_ENDPOINT")]
+    pub remote: Option<String>,
+}
+
+pub async fn run(args: &InvokeArgs) -> Result {
+    let digest = &args.digest;
+    let started = std::time::Instant::now();
     tracing::info!(%digest, "Invoking artifact");
     let mut runtimes = RuntimeRegistry::default();
     runtimes.register(RuntimeKind::Wasm, WasmEngine::default());
@@ -24,13 +41,24 @@ pub async fn run(digest: &Digest, payload: &str) -> Result {
 
     let filesystem =
         Arc::new(FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?);
-    let worker = Worker::new(pool, filesystem);
+    let remote = args
+        .remote
+        .as_ref()
+        .map(|endpoint| -> Arc<dyn ArtifactRepository> {
+            Arc::new(RemoteRepository::new(endpoint.clone()))
+        });
+    tracing::debug!(
+        remote_enabled = remote.is_some(),
+        "Configured local-first artifact resolution"
+    );
+    let resolver = Arc::new(ArtifactResolver::new(filesystem, remote));
+    let worker = Worker::new(pool, resolver);
 
     let response = worker
         .invoke(
             *digest,
             InvokeRequest {
-                payload: payload.as_bytes().to_vec(),
+                payload: args.payload.as_bytes().to_vec(),
                 context: Some(Context::default()),
             },
         )
@@ -38,15 +66,64 @@ pub async fn run(digest: &Digest, payload: &str) -> Result {
 
     match response.result {
         Some(InvocationResult::Output(output)) => {
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&output)?;
-            stdout.flush()?;
-            tracing::info!(%digest, "Invocation completed");
+            let mut stdout = io::stdout().lock();
+            let terminal = stdout.is_terminal();
+            write_output(&mut stdout, &output, terminal)?;
+            tracing::info!(%digest, elapsed_ms = started.elapsed().as_millis(), "Invocation completed");
             Ok(())
         }
         Some(InvocationResult::Problem(problem)) => {
+            tracing::warn!(%digest, elapsed_ms = started.elapsed().as_millis(), "Artifact returned a problem response");
             Err(eyre!("{}: {}", problem.r#type, problem.details))
         }
-        None => Err(eyre!("invocation returned no result")),
+        None => {
+            tracing::warn!(%digest, "Invocation returned no result");
+            Err(eyre!("invocation returned no result"))
+        }
+    }
+}
+
+fn write_output(stdout: &mut impl Write, output: &[u8], terminal: bool) -> io::Result<()> {
+    stdout.write_all(output)?;
+    // Separate terminal output from subsequent stderr logs and the shell prompt.
+    // Preserve the exact artifact response when piped or redirected.
+    if terminal && !output.is_empty() && !output.ends_with(b"\n") {
+        stdout.write_all(b"\n")?;
+    }
+    stdout.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_output_gets_a_newline_only_when_needed() {
+        for (response, expected) in [
+            (
+                b"{\"msg\":\"Hello ow1\"}".as_slice(),
+                b"{\"msg\":\"Hello ow1\"}\n".as_slice(),
+            ),
+            (b"already terminated\n", b"already terminated\n"),
+            (b"", b""),
+        ] {
+            let mut output = Vec::new();
+            write_output(&mut output, response, true).unwrap();
+            assert_eq!(output, expected);
+        }
+    }
+
+    #[test]
+    fn redirected_output_preserves_exact_response_bytes() {
+        for response in [
+            b"{\"msg\":\"Hello ow1\"}".as_slice(),
+            b"\x00\xff",
+            b"",
+            b"line\n",
+        ] {
+            let mut output = Vec::new();
+            write_output(&mut output, response, false).unwrap();
+            assert_eq!(output, response);
+        }
     }
 }

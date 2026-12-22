@@ -10,7 +10,8 @@ pub struct RuntimeRegistry {
 
 impl RuntimeRegistry {
     pub fn register(&mut self, kind: RuntimeKind, runtime: impl Runtime + 'static) {
-        self.runtimes.insert(kind, Arc::new(runtime));
+        let replaced = self.runtimes.insert(kind, Arc::new(runtime)).is_some();
+        tracing::debug!(runtime = ?kind, replaced, "Registered runtime");
     }
 
     #[must_use]

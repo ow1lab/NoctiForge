@@ -1,3 +1,7 @@
+mod cleanup;
+
+pub use cleanup::{CleanupReport, LocalCleanup};
+
 use bytes::Bytes;
 use std::path::PathBuf;
 use tokio::fs;
@@ -25,6 +29,7 @@ impl ArtifactRepository for FilesystemRepository {
         let file_path = self.blob_filepath(&digest);
 
         if file_path.exists() {
+            tracing::debug!(%digest, size, "Blob already stored locally");
             return Ok((digest, size));
         }
 
@@ -33,6 +38,7 @@ impl ArtifactRepository for FilesystemRepository {
         }
 
         fs::write(&file_path, &content).await?;
+        tracing::debug!(%digest, size, "Stored local blob");
 
         Ok((digest, size))
     }
@@ -46,6 +52,7 @@ impl ArtifactRepository for FilesystemRepository {
             _ => ArtifactError::Io(err),
         })?;
 
+        tracing::debug!(%digest, size = content.len(), "Read local blob");
         Ok(Bytes::from(content))
     }
 
@@ -74,6 +81,7 @@ impl ArtifactRepository for FilesystemRepository {
         let file_path = self.manifest_filepath(&digest);
 
         if file_path.exists() {
+            tracing::debug!(%digest, "Manifest already stored locally");
             return Ok(digest);
         }
 
@@ -82,6 +90,7 @@ impl ArtifactRepository for FilesystemRepository {
         }
 
         fs::write(&file_path, &content).await?;
+        tracing::debug!(%digest, blob_digest = %manifest.main.digest, "Stored local manifest");
 
         Ok(digest)
     }
@@ -96,6 +105,7 @@ impl ArtifactRepository for FilesystemRepository {
         })?;
 
         let manifest = serde_yaml::from_slice::<ArtifactManifest>(&content)?;
+        tracing::debug!(%digest, "Read local manifest");
         Ok(manifest)
     }
 }
@@ -112,6 +122,7 @@ impl FilesystemRepository {
     /// for example because a path component is a file or permissions deny access.
     pub async fn new(root: PathBuf) -> Result<Self, ArtifactError> {
         fs::create_dir_all(root.join(BLOB_PATH)).await?;
+        tracing::debug!(path = %root.display(), "Opened filesystem artifact repository");
         Ok(Self { root })
     }
 
