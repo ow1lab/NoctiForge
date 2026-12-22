@@ -16,7 +16,7 @@ use prost::Message;
 use std::fmt::Write;
 use tokio::sync::oneshot;
 
-fn worker(repository: Arc<dyn ArtifactRepository>, concurrency: usize) -> Arc<Worker> {
+pub fn worker(repository: Arc<dyn ArtifactRepository>, concurrency: usize) -> Arc<Worker> {
     let mut registry = RuntimeRegistry::default();
     registry.register(RuntimeKind::Wasm, WasmEngine::default());
     Arc::new(Worker::new(
@@ -31,7 +31,7 @@ fn worker(repository: Arc<dyn ArtifactRepository>, concurrency: usize) -> Arc<Wo
     ))
 }
 
-async fn artifact(repository: &dyn ArtifactRepository, result: InvocationResult) -> Digest {
+pub async fn artifact(repository: &dyn ArtifactRepository, result: InvocationResult) -> Digest {
     let response = InvokeResponse {
         result: Some(result),
     }

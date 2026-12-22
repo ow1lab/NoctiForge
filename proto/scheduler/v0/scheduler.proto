@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package noctiforge.scheduler.v0;
+
+import "invocation/v0/invocation.proto";
+
+service SchedulerService {
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc UnregisterWorker(UnregisterWorkerRequest) returns (UnregisterWorkerResponse);
+  rpc Invoke(InvokeRequest) returns (noctiforge.invocation.v0.InvokeResponse);
+}
+
+message RegisterWorkerRequest {
+  string worker_id = 1;
+  string endpoint = 2;
+  repeated string runtimes = 3;
+  uint32 max_concurrency = 4;
+  uint32 available_capacity = 5;
+}
+
+message RegisterWorkerResponse {
+  string registration_id = 1;
+  uint64 heartbeat_timeout_seconds = 2;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  string registration_id = 2;
+  uint32 available_capacity = 3;
+}
+
+message HeartbeatResponse {}
+
+message UnregisterWorkerRequest {
+  string worker_id = 1;
+  string registration_id = 2;
+}
+
+message UnregisterWorkerResponse {}
+
+message InvokeRequest {
+  string digest = 1;
+  noctiforge.invocation.v0.InvokeRequest invocation = 2;
+}

@@ -1,0 +1,19 @@
+[package]
+name = "noctiforge-scheduler"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+scheduler.workspace = true
+artifact-core.workspace = true
+noctiforge-protocol.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+color-eyre.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["transport", "codegen", "router"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

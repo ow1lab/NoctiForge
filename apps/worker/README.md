@@ -36,6 +36,20 @@ The listener is plaintext and unauthenticated; keep it on loopback or behind a
 trusted authenticated TLS proxy. No server reflection is enabled. Tonic's default
 message size limits apply.
 
+## Optional scheduler registration
+
+Add `--scheduler-endpoint http://127.0.0.1:50053 --worker-id worker-1
+--advertise-endpoint http://127.0.0.1:50052` to enable registration. All three are
+required together; omit them for unchanged standalone operation.
+`NOCTIFORGE_SCHEDULER_ENDPOINT` can supply the scheduler endpoint.
+`--heartbeat-interval-seconds` defaults to 5; the negotiated lease may shorten
+this interval. Capacity is read from the existing pool, not another counter.
+Scheduler outages do not stop direct invocation. Workers reconnect with capped
+backoff, re-register unknown sessions, and attempt deregistration on shutdown.
+The advertised URL must be reachable from the scheduler, not a wildcard bind
+address. See the [cluster guide and architecture diagram](../../README.md#dynamic-scheduler)
+for a complete two-worker example and security assumptions.
+
 ## Minimal local example with grpcurl
 
 Build/import a WASM artifact implementing NoctiForge's invocation ABI. The CLI

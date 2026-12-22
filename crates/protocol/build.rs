@@ -20,5 +20,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build_transport(std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32"))
         .extern_path(".noctiforge.invocation.v0", "crate::invocation")
         .compile_protos(&["../../proto/worker/v0/worker.proto"], &["../../proto"])?;
+    let scheduler_out = std::path::PathBuf::from(std::env::var("OUT_DIR")?).join("scheduler");
+    std::fs::create_dir_all(&scheduler_out)?;
+    tonic_prost_build::configure()
+        .out_dir(scheduler_out)
+        .build_server(std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32"))
+        .build_transport(std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32"))
+        .extern_path(".noctiforge.invocation.v0", "crate::invocation")
+        .compile_protos(
+            &["../../proto/scheduler/v0/scheduler.proto"],
+            &["../../proto"],
+        )?;
     Ok(())
 }
