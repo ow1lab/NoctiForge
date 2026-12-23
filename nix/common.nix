@@ -2,7 +2,8 @@
   pkgs,
   crane,
   systems,
-}: let
+}:
+let
   inherit (pkgs) lib;
   toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
   craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
@@ -22,20 +23,27 @@
     ];
     PROTOC = "${pkgs.protobuf}/bin/protoc";
   };
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-in {
+  cargoArtifacts = craneLib.buildDepsOnly (
+    commonArgs
+    // {
+      env.CARGO_BUILD_WARNINGS = "allow";
+    }
+  );
+in
+{
   inherit
     craneLib
     src
     commonArgs
     cargoArtifacts
     ;
-  mkApplication = {
-    pname,
-    cargoPackage,
-    cargoBin,
-    command ? cargoBin,
-  }:
+  mkApplication =
+    {
+      pname,
+      cargoPackage,
+      cargoBin,
+      command ? cargoBin,
+    }:
     craneLib.buildPackage (
       commonArgs
       // {
