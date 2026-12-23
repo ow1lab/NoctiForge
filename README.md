@@ -1,5 +1,14 @@
 # NoctiForge
 
+## Applications
+
+Each application has its own setup, usage, configuration, and development guide:
+
+- [Artifact server](apps/artifact/README.md): store and serve artifact blobs and manifests over gRPC.
+- [CLI](apps/cli/README.md): import, publish, invoke locally, and clean artifacts.
+- [Scheduler](apps/scheduler/README.md): route invocations across registered workers.
+- [Worker](apps/worker/README.md): execute WASM functions through a long-running gRPC service.
+
 ## Local invocation and artifact caching
 
 The CLI stores artifacts in `/var/lib/noctiforge/cli` (the current user needs

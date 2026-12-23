@@ -6,7 +6,11 @@ at startup and shared by all requests. The CLI still runs entirely locally.
 
 ## Start
 
-Configuration uses Clap flags, like the artifact application (not TOML):
+Run commands from the workspace root with the repository's Rust toolchain
+(`nix develop` provides the supplied development environment). Configuration uses
+Clap flags, like the [artifact application](../artifact/README.md), not TOML.
+The storage directory must be writable by the worker process:
+
 
 ```sh
 cargo run -p noctiforge-worker -- \
@@ -36,6 +40,9 @@ The listener is plaintext and unauthenticated; keep it on loopback or behind a
 trusted authenticated TLS proxy. No server reflection is enabled. Tonic's default
 message size limits apply.
 
+Use `cargo run -p noctiforge-worker -- --help` for command help. See the
+[CLI guide](../cli/README.md) for importing and publishing artifacts.
+
 ## Optional scheduler registration
 
 Add `--scheduler-endpoint http://127.0.0.1:50053 --worker-id worker-1
@@ -48,7 +55,8 @@ Scheduler outages do not stop direct invocation. Workers reconnect with capped
 backoff, re-register unknown sessions, and attempt deregistration on shutdown.
 The advertised URL must be reachable from the scheduler, not a wildcard bind
 address. See the [cluster guide and architecture diagram](../../README.md#dynamic-scheduler)
-for a complete two-worker example and security assumptions.
+for a complete two-worker example and security assumptions, and the
+[scheduler guide](../scheduler/README.md) for scheduler configuration.
 
 ## Minimal local example with grpcurl
 
@@ -114,7 +122,8 @@ be cancelled without blocking the Tokio executor. Cancelled or failed instances
 are stopped rather than returned to the idle pool.
 
 ```sh
-cargo test --workspace
+cargo build -p noctiforge-worker
+cargo test -p noctiforge-worker
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 ```
