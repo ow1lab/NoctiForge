@@ -13,6 +13,23 @@ pub enum ArtifactError {
     #[error("Artifact digest mismatch: expected {expected}, got {actual}")]
     DigestMismatch { expected: Digest, actual: Digest },
 
+    #[error("Unsupported manifest schema version: {0}")]
+    UnsupportedSchemaVersion(u32),
+
+    #[error("Artifact blob size mismatch: expected {expected}, got {actual}")]
+    SizeMismatch { expected: u64, actual: u64 },
+
+    #[error("Artifact storage error: {0}")]
+    Storage(String),
+
+    #[error("Unsupported repository operation: {0}")]
+    UnsupportedOperation(&'static str),
+
+    #[error(
+        "Publication outcome unknown for {digest}: {reason}. Retry the same artifact to confirm publication"
+    )]
+    PublicationOutcomeUnknown { digest: Digest, reason: String },
+
     #[error("Remote artifact repository error: {0}")]
     Remote(String),
 

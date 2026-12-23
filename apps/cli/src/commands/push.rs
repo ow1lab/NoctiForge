@@ -1,11 +1,8 @@
-use artifact_core::{ArtifactRepository, Digest, manifest::ArtifactManifest};
-use bytes::Bytes;
+use artifact_core::{ArtifactRepository, Digest, publish_artifact};
+use artifact_remote::RemoteRepository;
 use clap::Args;
-use color_eyre::eyre::{Result, WrapErr, ensure};
+use color_eyre::eyre::Result;
 use filesystem::FilesystemRepository;
-use noctiforge_protocol::artifact::{
-    PutBlobRequest, PutManifestRequest, artifact_service_client::ArtifactServiceClient,
-};
 
 #[derive(Debug, Args)]
 pub struct PushArgs {
@@ -19,99 +16,181 @@ pub async fn run(args: &PushArgs) -> Result<()> {
     let remote = args.remote.remote.as_deref().ok_or_else(|| {
         color_eyre::eyre::eyre!("--remote or NOCTIFORGE_ARTIFACT_ENDPOINT is required for push")
     })?;
-    tracing::info!(digest = %args.digest, "Loading local artifact");
-    let artifact = LocalArtifact::load(args.digest).await?;
-    artifact.validate()?;
-    tracing::info!(digest = %args.digest, "Local artifact validated");
-    let digest = artifact.upload(remote).await?;
-
+    let source = FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?;
+    let destination = RemoteRepository::new(remote.to_owned());
+    let digest = push_artifact(&source, &destination, args.digest).await?;
     println!("{digest}");
     Ok(())
 }
 
-struct LocalArtifact {
+async fn push_artifact(
+    source: &dyn ArtifactRepository,
+    destination: &dyn ArtifactRepository,
     digest: Digest,
-    manifest: ArtifactManifest,
-    manifest_content: Vec<u8>,
-    blob: Bytes,
+) -> Result<Digest> {
+    let started = std::time::Instant::now();
+    tracing::info!(%digest, "Validating and publishing local artifact");
+    let digest = publish_artifact(source, destination, digest).await?;
+    tracing::info!(%digest, elapsed_ms = started.elapsed().as_millis(), "Artifact pushed");
+    Ok(digest)
 }
 
-impl LocalArtifact {
-    async fn load(digest: Digest) -> Result<Self> {
-        let repository = FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?;
-        let manifest = repository
-            .get_manifest(&digest)
-            .await
-            .wrap_err("Failed to load local manifest")?;
-        let blob = repository
-            .get_blob(&manifest.main.digest)
-            .await
-            .wrap_err("Failed to load local blob")?;
-        let manifest_content = serde_yaml::to_string(&manifest)?.into_bytes();
-        tracing::debug!(%digest, blob_digest = %manifest.main.digest, blob_size = blob.len(), manifest_size = manifest_content.len(), "Loaded artifact for publication");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::test_repository::RecordingRepository;
+    use artifact_core::{
+        ArtifactError, ArtifactPublication,
+        manifest::{ArtifactManifest, Descriptor, RuntimeSpec},
+    };
+    use bytes::Bytes;
 
-        Ok(Self {
-            digest,
-            manifest,
-            manifest_content,
-            blob,
-        })
+    fn local_artifact() -> ArtifactPublication {
+        let blob = Bytes::from_static(b"compressed wasm");
+        let manifest = ArtifactManifest {
+            schema_version: 1,
+            main: Descriptor {
+                digest: Digest::new(&blob),
+                size: u64::try_from(blob.len()).unwrap(),
+                media_type: "application/wasm+zstd".into(),
+            },
+            runtime: RuntimeSpec::Wasm,
+        };
+        ArtifactPublication::new(manifest.digest().unwrap(), manifest, blob).unwrap()
     }
 
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            Digest::new(&self.blob) == self.manifest.main.digest,
-            "Local blob content does not match the manifest digest"
+    #[tokio::test]
+    async fn push_publishes_the_local_artifact_once_without_legacy_writes() {
+        let artifact = local_artifact();
+        let digest = artifact.digest();
+        let expected_manifest = artifact.manifest_content().to_vec();
+        let expected_blob = artifact.blob().clone();
+        let source = RecordingRepository::with_artifact(artifact);
+        let destination = RecordingRepository::default();
+
+        assert_eq!(
+            push_artifact(&source, &destination, digest).await.unwrap(),
+            digest
         );
-        ensure!(
-            u64::try_from(self.blob.len())? == self.manifest.main.size,
-            "Local blob size does not match the manifest descriptor"
-        );
-        ensure!(
-            Digest::new(&self.manifest_content) == self.digest,
-            "Local manifest content does not match the requested digest"
-        );
-        Ok(())
+
+        let publications = destination.publications.lock().unwrap();
+        assert_eq!(publications.len(), 1);
+        let publication = publications.first().unwrap();
+        assert_eq!(publication.digest(), digest);
+        assert_eq!(publication.manifest_content(), expected_manifest);
+        assert_eq!(publication.blob(), &expected_blob);
+        drop(publications);
+        assert_eq!(source.legacy_writes(), 0);
+        assert_eq!(destination.legacy_writes(), 0);
     }
 
-    async fn upload(self, remote: &str) -> Result<String> {
-        let started = std::time::Instant::now();
-        tracing::info!("Connecting to artifact server");
-        let mut client = ArtifactServiceClient::connect(remote.to_owned())
+    #[tokio::test]
+    async fn push_validates_legacy_manifest_before_destination_publication() {
+        let blob = Bytes::from_static(b"compressed wasm");
+        let size = u64::try_from(blob.len()).unwrap();
+        for (schema_version, declared_size) in [(2, size), (1, u64::MAX)] {
+            let directory = tempfile::tempdir().unwrap();
+            let source = FilesystemRepository::new(directory.path().to_path_buf())
+                .await
+                .unwrap();
+            let (blob_digest, _) = source.put_blob(blob.clone()).await.unwrap();
+            // Legacy cache writes permit manifests that publication must reject.
+            let digest = source
+                .put_manifest(ArtifactManifest {
+                    schema_version,
+                    main: Descriptor {
+                        digest: blob_digest,
+                        size: declared_size,
+                        media_type: "application/wasm+zstd".into(),
+                    },
+                    runtime: RuntimeSpec::Wasm,
+                })
+                .await
+                .unwrap();
+            let destination = RecordingRepository::default();
+
+            let error = push_artifact(&source, &destination, digest)
+                .await
+                .unwrap_err();
+
+            if schema_version == 2 {
+                assert!(matches!(
+                    error.downcast_ref::<ArtifactError>(),
+                    Some(ArtifactError::UnsupportedSchemaVersion(2))
+                ));
+            } else {
+                assert!(matches!(
+                    error.downcast_ref::<ArtifactError>(),
+                    Some(ArtifactError::SizeMismatch { expected, actual })
+                        if *expected == declared_size && *actual == size
+                ));
+            }
+            assert!(destination.publications.lock().unwrap().is_empty());
+            assert_eq!(destination.legacy_writes(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn push_validates_legacy_blob_before_destination_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = FilesystemRepository::new(directory.path().to_path_buf())
             .await
-            .wrap_err_with(|| format!("Failed to connect to artifact server at {remote}"))?;
-
-        tracing::info!("Connected to artifact server");
-
-        // The server requires the referenced blob to exist before storing the manifest.
-        tracing::info!(digest = %self.manifest.main.digest, size = self.manifest.main.size, "Uploading blob");
-        let response = client
-            .put_blob(PutBlobRequest {
-                content: self.blob.into(),
+            .unwrap();
+        let blob = Bytes::from_static(b"compressed wasm");
+        let (blob_digest, size) = source.put_blob(blob).await.unwrap();
+        let digest = source
+            .put_manifest(ArtifactManifest {
+                schema_version: 1,
+                main: Descriptor {
+                    digest: blob_digest,
+                    size,
+                    media_type: "application/wasm+zstd".into(),
+                },
+                runtime: RuntimeSpec::Wasm,
             })
             .await
-            .wrap_err("Failed to upload blob")?
-            .into_inner();
-        ensure!(
-            response.digest.parse::<Digest>()? == self.manifest.main.digest,
-            "Artifact server returned an unexpected blob digest"
-        );
+            .unwrap();
+        let address = blob_digest.to_string();
+        let (prefix, suffix) = address.split_at(2);
+        let corrupt_blob = b"corrupted wasm";
+        tokio::fs::write(
+            directory.path().join("blob").join(prefix).join(suffix),
+            corrupt_blob,
+        )
+        .await
+        .unwrap();
+        let destination = RecordingRepository::default();
 
-        tracing::info!(digest = %self.manifest.main.digest, "Blob uploaded");
-        tracing::info!(digest = %self.digest, "Uploading manifest");
-        let response = client
-            .put_manifest(PutManifestRequest {
-                content: self.manifest_content,
-            })
+        let error = push_artifact(&source, &destination, digest)
             .await
-            .wrap_err("Failed to upload manifest")?
-            .into_inner();
-        ensure!(
-            response.digest.parse::<Digest>()? == self.digest,
-            "Artifact server returned an unexpected manifest digest"
-        );
+            .unwrap_err();
 
-        tracing::info!(digest = %self.digest, elapsed_ms = started.elapsed().as_millis(), "Artifact pushed");
-        Ok(response.digest)
+        assert!(matches!(
+            error.downcast_ref::<ArtifactError>(),
+            Some(ArtifactError::DigestMismatch { expected, actual })
+                if *expected == blob_digest && *actual == Digest::new(corrupt_blob)
+        ));
+        assert!(destination.publications.lock().unwrap().is_empty());
+        assert_eq!(destination.legacy_writes(), 0);
+    }
+
+    #[tokio::test]
+    async fn push_preserves_unknown_publication_outcome_without_retrying() {
+        let artifact = local_artifact();
+        let digest = artifact.digest();
+        let source = RecordingRepository::with_artifact(artifact);
+        let destination = RecordingRepository::with_unknown_outcome();
+
+        let error = push_artifact(&source, &destination, digest)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error.downcast_ref::<ArtifactError>(),
+            Some(ArtifactError::PublicationOutcomeUnknown { digest: actual, .. }) if *actual == digest
+        ));
+        assert_eq!(destination.publications.lock().unwrap().len(), 1);
+        assert_eq!(source.legacy_writes(), 0);
+        assert_eq!(destination.legacy_writes(), 0);
     }
 }

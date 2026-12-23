@@ -8,7 +8,7 @@ use rustix::{
     io::Errno,
 };
 
-use crate::{BLOB_PATH, MANIFEST_PATH};
+use crate::{BLOB_PATH, MANIFEST_PATH, PUBLICATION_PATH};
 
 /// File counts and logical file bytes removed (or eligible in a dry run).
 ///
@@ -20,11 +20,12 @@ pub struct CleanupReport {
     pub bytes: u64,
 }
 
-/// Cleans only `blob/` and `manifest/`, preserving the repository root.
+/// Cleans legacy blobs/manifests and transactional publications, preserving the root.
 ///
-/// This component never creates a missing repository or contacts a remote.
+/// This module never creates a missing repository or contacts a remote.
 /// Callers are responsible for confirmation and warning users that unpushed
-/// artifacts may be permanently lost. Run cleanup without concurrent imports.
+/// artifacts may be permanently lost. Run cleanup without concurrent repository
+/// users, imports, publication, or invocation; the database must not be open.
 pub struct LocalCleanup {
     root: PathBuf,
 }
@@ -54,7 +55,7 @@ impl LocalCleanup {
             Err(error) => return Err(error.into()),
         };
         let mut report = CleanupReport::default();
-        for name in [BLOB_PATH, MANIFEST_PATH] {
+        for name in [BLOB_PATH, MANIFEST_PATH, PUBLICATION_PATH] {
             clean_entry(&root, name, dry_run, &mut report)?;
         }
         if dry_run {

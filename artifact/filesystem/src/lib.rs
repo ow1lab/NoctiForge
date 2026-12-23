@@ -1,4 +1,5 @@
 mod cleanup;
+mod publication;
 
 pub use cleanup::{CleanupReport, LocalCleanup};
 
@@ -6,22 +7,34 @@ use bytes::Bytes;
 use std::path::PathBuf;
 use tokio::fs;
 
-use artifact_core::{ArtifactError, ArtifactRepository, Digest, manifest::ArtifactManifest};
+use artifact_core::{
+    ArtifactError, ArtifactPublication, ArtifactRepository, Digest, manifest::ArtifactManifest,
+};
+use publication::PublicationStore;
+
 use async_trait::async_trait;
 
+pub(crate) const PUBLICATION_PATH: &str = "publication";
 const BLOB_PATH: &str = "blob";
 const MANIFEST_PATH: &str = "manifest";
 
-/// Stores blobs and YAML manifests on disk, addressed by their content digest.
+/// Stores digest-addressed artifacts on disk.
 ///
-/// Files are placed under `blob/` or `manifest/` beneath the repository root,
-/// with the first two hex digits of the digest used as a subdirectory.
+/// Publications are committed atomically in `publication/artifacts.sqlite3`.
+/// Independent cache writes use legacy `blob/` and `manifest/` trees, with the
+/// first two hex digits of the digest used as a subdirectory. Reads prefer
+/// published contents and fall back to those legacy trees.
 pub struct FilesystemRepository {
     root: PathBuf,
+    publications: PublicationStore,
 }
 
 #[async_trait]
 impl ArtifactRepository for FilesystemRepository {
+    async fn publish(&self, publication: ArtifactPublication) -> Result<Digest, ArtifactError> {
+        self.publications.publish(publication).await
+    }
+
     async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError> {
         let size = u64::try_from(content.len())
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
@@ -44,6 +57,9 @@ impl ArtifactRepository for FilesystemRepository {
     }
 
     async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError> {
+        if let Some(content) = self.publications.blob(*digest).await? {
+            return Ok(content);
+        }
         let (prefix, suffix) = split_digest(digest);
         let file_path = self.blob_path().join(prefix).join(suffix);
 
@@ -57,6 +73,9 @@ impl ArtifactRepository for FilesystemRepository {
     }
 
     async fn exist_blob(&self, digest: &Digest) -> Result<bool, ArtifactError> {
+        if self.publications.contains_blob(*digest).await? {
+            return Ok(true);
+        }
         let (prefix, suffix) = split_digest(digest);
         let file_path = self.blob_path().join(prefix).join(suffix);
         Ok(file_path.exists())
@@ -96,6 +115,9 @@ impl ArtifactRepository for FilesystemRepository {
     }
 
     async fn get_manifest(&self, digest: &Digest) -> Result<ArtifactManifest, ArtifactError> {
+        if let Some(content) = self.publications.manifest(*digest).await? {
+            return Ok(serde_yaml::from_slice(&content)?);
+        }
         let (prefix, suffix) = split_digest(digest);
         let file_path = self.manifest_path().join(prefix).join(suffix);
 
@@ -111,19 +133,22 @@ impl ArtifactRepository for FilesystemRepository {
 }
 
 impl FilesystemRepository {
-    /// Creates a repository at `root`, creating its blob directory if necessary.
+    /// Opens a repository, recovering interrupted SQLite publications.
     ///
-    /// The manifest directory is created when the first manifest is stored.
-    /// Existing repository contents are left intact.
+    /// Creates the blob directory if necessary. The publication database is
+    /// created lazily on the first publication; an existing one is recovered.
+    /// The manifest directory is created on its first independent cache write.
+    /// Existing legacy repository contents are left intact.
     ///
     /// # Errors
     ///
-    /// Returns [`ArtifactError::Io`] if the blob directory cannot be created,
-    /// for example because a path component is a file or permissions deny access.
+    /// Returns [`ArtifactError::Io`] if directories cannot be created or synced,
+    /// or [`ArtifactError::Storage`] if the database cannot be opened or recovered.
     pub async fn new(root: PathBuf) -> Result<Self, ArtifactError> {
         fs::create_dir_all(root.join(BLOB_PATH)).await?;
+        let publications = PublicationStore::open(root.clone()).await?;
         tracing::debug!(path = %root.display(), "Opened filesystem artifact repository");
-        Ok(Self { root })
+        Ok(Self { root, publications })
     }
 
     fn blob_filepath(&self, digest: &Digest) -> PathBuf {

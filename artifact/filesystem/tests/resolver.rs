@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use artifact_core::{
-    ArtifactError, ArtifactRepository, ArtifactResolver, Digest,
+    ArtifactError, ArtifactPublication, ArtifactRepository, ArtifactResolver, Digest,
     manifest::{ArtifactManifest, Descriptor, RuntimeSpec},
 };
 use async_trait::async_trait;
@@ -31,6 +31,11 @@ impl TrackedRepository {
 
 #[async_trait]
 impl ArtifactRepository for TrackedRepository {
+    async fn publish(&self, publication: ArtifactPublication) -> Result<Digest, ArtifactError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.inner.publish(publication).await
+    }
+
     async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError> {
         self.read()?;
         if self.corrupt.load(Ordering::SeqCst) {

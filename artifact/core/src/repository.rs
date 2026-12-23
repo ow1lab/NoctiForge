@@ -1,10 +1,18 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 
-use crate::{ArtifactError, digest::Digest, manifest::ArtifactManifest};
+use crate::{ArtifactError, ArtifactPublication, digest::Digest, manifest::ArtifactManifest};
 
 #[async_trait]
 pub trait ArtifactRepository: Send + Sync {
+    /// Atomically makes a complete artifact available and durably commits it.
+    ///
+    /// Repeating the same publication must succeed without duplicate storage.
+    /// An error after dispatch can have an unknown outcome; a retry confirms it.
+    async fn publish(&self, publication: ArtifactPublication) -> Result<Digest, ArtifactError>;
+
+    /// Independent local storage for cache population, not artifact publication.
+    /// Remote adapters reject this operation: use `publish` instead.
     /// Stores a blob and returns its digest and size in bytes.
     async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError>;
     async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError>;

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-use crate::{ArtifactError, ArtifactRepository, Digest, manifest::ArtifactManifest};
+use crate::{
+    ArtifactError, ArtifactPublication, ArtifactRepository, Digest, manifest::ArtifactManifest,
+};
 
 /// A local-first repository with optional read-through remote caching.
 ///
@@ -41,6 +43,10 @@ fn verify(expected: Digest, actual: Digest) -> Result<(), ArtifactError> {
 
 #[async_trait]
 impl ArtifactRepository for ArtifactResolver {
+    async fn publish(&self, publication: ArtifactPublication) -> Result<Digest, ArtifactError> {
+        self.local.publish(publication).await
+    }
+
     async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError> {
         self.local.put_blob(content).await
     }
