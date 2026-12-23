@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Validate flake outputs for all systems
+        run: nix flake check --all-systems --no-build
+      - name: Build, test, and smoke-test applications
+        env:
+          NIX_SYSTEM: ${{ matrix.system }}
+        run: |
+          mapfile -t checks < <(
+            nix eval --json ".#checks.${NIX_SYSTEM}" --apply builtins.attrNames |
+              jq -r --arg system "$NIX_SYSTEM" '.[] | ".#checks.\($system).\(.)"'
+          )
+          test "${#checks[@]}" -gt 0
+          nix build --no-link --print-build-logs "${checks[@]}"
+      - name: Build the application bundle
+        run: nix build .#all --print-build-logs

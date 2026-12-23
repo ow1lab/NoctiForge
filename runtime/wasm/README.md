@@ -20,10 +20,10 @@ WASI Preview 1 imports are linked without inherited environment variables, stdio
 
 ## Build and verify with the Rust SDK
 
-In the SDK checkout:
+In the SDK checkout, enter the SDK's own development environment (with the
+`wasm32-wasip1` Rust target available), then build:
 
 ```sh
-devenv shell
 cargo build -p echo --target wasm32-wasip1
 ```
 
@@ -37,6 +37,7 @@ cargo build -p echo --target wasm32-wasip1 \
 Then, in this repository:
 
 ```sh
+nix develop
 cargo test -p runtime-wasm
 NOCTIFORGE_SDK_WASM=/path/to/noctiforge-sdk-rust/target/wasm32-wasip1/debug/echo.wasm \
   cargo test -p runtime-wasm --test sdk -- --ignored
