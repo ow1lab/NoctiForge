@@ -23,6 +23,7 @@ clap = "4.6"
 color-eyre = "0.6"
 hex = "0.4"
 prost = "0.14"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = "1.0"
 serde_yaml = "0.9"
 sha2 = "0.11"

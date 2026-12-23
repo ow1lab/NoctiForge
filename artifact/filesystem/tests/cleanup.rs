@@ -30,6 +30,56 @@ fn cleanup_preserves_root_and_unmanaged_files() {
     assert_eq!(cleaner.clean(false).unwrap(), CleanupReport::default());
 }
 
+#[tokio::test]
+async fn cleanup_removes_published_artifacts_only_after_dry_run() {
+    use artifact_core::{
+        ArtifactPublication, ArtifactRepository, Digest,
+        manifest::{ArtifactManifest, Descriptor, RuntimeSpec},
+    };
+    use filesystem::FilesystemRepository;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repository = FilesystemRepository::new(dir.path().to_path_buf())
+        .await
+        .unwrap();
+    let blob = b"wasm".as_slice().into();
+    let manifest = ArtifactManifest {
+        schema_version: 1,
+        main: Descriptor {
+            digest: Digest::new(b"wasm"),
+            size: 4,
+            media_type: "application/wasm".into(),
+        },
+        runtime: RuntimeSpec::Wasm,
+    };
+    let digest = manifest.digest().unwrap();
+    assert_eq!(
+        repository
+            .publish(ArtifactPublication::new(digest, manifest, blob).unwrap())
+            .await
+            .unwrap(),
+        digest
+    );
+    drop(repository);
+
+    let cleaner = LocalCleanup::new(dir.path().to_path_buf());
+    let preview = cleaner.clean(true).unwrap();
+    assert!(preview.files > 0);
+    assert!(preview.bytes > 0);
+    let repository = FilesystemRepository::new(dir.path().to_path_buf())
+        .await
+        .unwrap();
+    assert!(repository.get_manifest(&digest).await.is_ok());
+    drop(repository);
+    let removed = cleaner.clean(false).unwrap();
+    assert_eq!(removed, preview);
+    assert!(dir.path().is_dir());
+    let repository = FilesystemRepository::new(dir.path().to_path_buf())
+        .await
+        .unwrap();
+    assert!(repository.get_manifest(&digest).await.is_err());
+}
+
 #[test]
 fn empty_and_nonexistent_repositories_are_noops() {
     let dir = tempfile::tempdir().unwrap();
@@ -58,6 +108,7 @@ fn cleanup_never_follows_symlinks() {
     let root = dir.path();
     fs::create_dir_all(root.join("blob/aa")).unwrap();
     symlink(outside.path(), root.join("manifest")).unwrap();
+    symlink(outside.path(), root.join("publication")).unwrap();
     symlink(outside.path(), root.join("blob/aa/link")).unwrap();
     symlink(
         outside.path().join("important"),
@@ -68,7 +119,7 @@ fn cleanup_never_follows_symlinks() {
     let cleaner = LocalCleanup::new(root.to_path_buf());
     assert_eq!(
         cleaner.clean(true).unwrap(),
-        CleanupReport { files: 4, bytes: 0 }
+        CleanupReport { files: 5, bytes: 0 }
     );
     assert!(
         root.join("manifest")
@@ -78,7 +129,7 @@ fn cleanup_never_follows_symlinks() {
     );
     assert_eq!(
         cleaner.clean(false).unwrap(),
-        CleanupReport { files: 4, bytes: 0 }
+        CleanupReport { files: 5, bytes: 0 }
     );
     assert_eq!(
         fs::read(outside.path().join("important")).unwrap(),

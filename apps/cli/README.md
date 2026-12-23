@@ -20,8 +20,10 @@ DIGEST=$(cargo run -p cli -- import ./function.wasm)
 cargo run -p cli -- invoke "$DIGEST" '{}'
 ```
 
-Import compresses the WASM file with Zstandard and stores a blob and a WASM
-manifest. The printed digest identifies the **manifest**, not the WASM blob.
+Import compresses the WASM file with Zstandard, builds a schema-version-1 WASM
+manifest, and atomically publishes the blob and manifest to local storage. A
+failed publication does not leave a partially imported artifact. The printed
+digest identifies the **manifest**, not the WASM blob.
 Invocation passes the payload argument as bytes, with a default invocation
 context. SDK functions typically expect JSON.
 
@@ -31,13 +33,14 @@ context. SDK functions typically expect JSON.
 | --- | --- |
 | `import <PATH>` | Compress and store a WASM artifact locally; print its manifest digest |
 | `invoke <DIGEST> <PAYLOAD> [--remote <URL>]` | Execute locally, retrieving missing artifacts from an optional remote |
-| `push <DIGEST> --remote <URL>` | Validate and upload a local blob and manifest; print the published digest |
-| `clean [--dry-run] [--yes]` | Preview or remove local blobs and manifests |
+| `push <DIGEST> --remote <URL>` | Validate and atomically publish a local artifact; print the published digest |
+| `clean [--dry-run] [--yes]` | Preview or remove local cached and published artifacts |
 
 Use `cargo run -p cli -- --help` or append `--help` to a subcommand for usage.
-Logs go to stderr; set `RUST_LOG=debug` for diagnostics. Invocation output goes to
-stdout, preserving exact response bytes when piped or redirected. Function-level
-problems are reported as command errors.
+Logs go to stderr; set `RUST_LOG=debug` for diagnostics. Successful `import` and
+`push` commands write only the manifest digest followed by a newline to stdout.
+Invocation output goes to stdout, preserving exact response bytes when piped or
+redirected. Function-level problems are reported as command errors.
 
 ## Publishing and remote caching
 
@@ -57,7 +60,26 @@ cargo run -p cli -- invoke "$DIGEST" '{}' --remote http://127.0.0.1:50051
 Both `push` and `invoke` accept `NOCTIFORGE_ARTIFACT_ENDPOINT` instead of
 `--remote`; an explicit flag takes precedence. Push requires an endpoint.
 Endpoints support HTTP for local development and HTTPS with native certificate
-roots and server-certificate verification.
+roots and server-certificate verification. One artifact server can serve many
+CLI clients. There is no client authentication or authorization: use the server
+only on a trusted network, with access restricted by your deployment. HTTPS
+verifies the server; it does not authenticate clients.
+
+Push loads and validates the complete local artifact before publishing it through
+the remote repository's atomic publication operation. The manifest digest, blob
+digest, descriptor size, and manifest schema are checked; only schema version 1
+is currently supported. The destination commits the manifest and blob together,
+without partial artifacts or removal of content already published by another
+client. Repeating an import or pushing the same artifact again is idempotent and
+does not create duplicate artifacts. Legacy blob/manifest upload calls are not
+used as a fallback if the server does not support atomic publication.
+
+A failed remote call can report an **unknown publication outcome** if the request
+may have committed but its response was lost. This is not a confirmed rollback:
+the command fails without printing a success digest and does not retry
+automatically. Retry the same digest with `push` (or repeat the same `import` for
+a local unknown outcome); digest-addressed publication safely converges without
+duplicates. Other publication failures leave no partial artifact.
 
 Invocation checks local storage first. Missing remote artifacts are verified and
 cached locally; after caching, invocation works without the remote server.
@@ -72,11 +94,13 @@ cargo run -p cli -- clean
 cargo run -p cli -- clean --yes
 ```
 
-**Unpublished local imports may be permanently lost.** Do not run cleanup
-concurrently with imports or invocation. Cleanup never contacts the remote,
-preserves the repository root and unrelated files, and does not follow artifact
-symlinks. Reported bytes are logical file sizes, not guaranteed reclaimed disk
-space.
+**Unpublished local imports may be permanently lost.** Cleanup removes legacy
+`blob/` and `manifest/` contents and the transactional `publication/` store.
+Stop all users of the local repository first; do not run cleanup concurrently
+with imports, publication, invocation, or an artifact server using that directory.
+Cleanup never contacts the remote, preserves the repository root and unrelated
+files, and does not follow artifact symlinks. Reported bytes are logical file
+sizes, not guaranteed reclaimed disk space.
 
 ## Development
 

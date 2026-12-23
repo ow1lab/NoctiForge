@@ -31,6 +31,34 @@ Both `invoke` and `push` accept `NOCTIFORGE_ARTIFACT_ENDPOINT` instead of
 local development, for example `http://127.0.0.1:50051`. HTTPS uses native
 certificate roots and verifies the server certificate.
 
+## Atomic artifact publication
+
+Local `import` and remote `push` publish a manifest and its referenced blob
+all-or-nothing. The manifest's existing `schema_version` controls acceptance;
+currently version 1 is supported. Digests and the manifest format are unchanged.
+The artifact protobuf namespace remains `v0`, but uploads now use a single
+`Publish` operation: upgrade the CLI and artifact server together. The old
+separate remote upload operations are no longer available.
+
+New publications are committed durably in SQLite under
+`publication/artifacts.sqlite3` inside the repository root. Incomplete transaction
+data is not published; SQLite rolls it back on failure or recovery after a
+restart. Existing `blob/` and `manifest/` contents remain readable without
+migration. Independent local cache population still uses those directories.
+Existing orphan blobs are not automatically deleted.
+
+A lost response can mean publication committed but confirmation was lost. The CLI
+reports an **unknown publication outcome**; retry the same digest to confirm or
+complete publication without duplicating it. A confirmed publication survives
+restart or machine crash provided the filesystem honors durable writes. Back up
+an active database using SQLite-aware tooling or stop all repository users first;
+copying database files while a transaction is running is not a consistent backup.
+
+Run one artifact-server process per storage directory; multiple workers and CLI
+clients share that server. Artifact endpoints have **no authentication or
+authorization** and must remain on a trusted network. Shared artifact storage does
+not imply shared worker caches or remote execution by the CLI.
+
 ## Worker gRPC service
 
 Run `cargo run -p noctiforge-worker -- --storage-path ./worker-artifacts` to expose
@@ -173,7 +201,8 @@ cargo clippy --workspace --all-targets
 
 ## Cleaning local storage
 
-`clean` asks for confirmation before removing local blobs and manifests.
+`clean` asks for confirmation before removing local blobs, manifests, and
+transactional publication storage.
 `clean --yes` skips confirmation; `clean --dry-run` reports eligible files and
 logical file bytes without deleting anything. Cleanup preserves the repository
 root and unrelated files, never follows artifact symlinks, and never contacts or
@@ -181,4 +210,6 @@ modifies the remote repository. Actual disk space reclaimed may differ from
 logical file size because of filesystem allocation and hard links.
 
 **Warning:** locally imported artifacts that have not been pushed remotely may
-be permanently lost. Do not run cleanup concurrently with imports or invocation.
+be permanently lost. Stop all users of the local repository before cleanup; do
+not run it concurrently with imports, publication, invocation, or an artifact
+server using that directory.

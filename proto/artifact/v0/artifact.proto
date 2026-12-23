@@ -3,18 +3,18 @@ syntax = "proto3";
 package noctiforge.artifact.v0;
 
 service ArtifactService {
-    rpc PutBlob(PutBlobRequest) returns (PutBlobResponse);
+    rpc Publish(PublishRequest) returns (PublishResponse);
     rpc GetBlob(GetBlobRequest) returns (GetBlobResponse);
-
-    rpc PutManifest(PutManifestRequest) returns (PutManifestResponse);
     rpc GetManifest(GetManifestRequest) returns (GetManifestResponse);
 }
 
-message PutBlobRequest {
-    bytes content = 1;
+message PublishRequest {
+    string expected_digest = 1;
+    bytes manifest = 2;
+    bytes blob = 3;
 }
 
-message PutBlobResponse {
+message PublishResponse {
     string digest = 1;
 }
 
@@ -24,14 +24,6 @@ message GetBlobRequest {
 
 message GetBlobResponse {
     bytes content = 1;
-}
-
-message PutManifestRequest {
-    bytes content = 1;
-}
-
-message PutManifestResponse {
-    string digest = 1;
 }
 
 message GetManifestRequest {
