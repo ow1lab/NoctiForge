@@ -200,6 +200,83 @@ async fn false_descriptor_size_is_rejected_without_executing_guest() {
     ));
 }
 
+#[tokio::test]
+async fn worker_policy_cannot_be_bypassed_by_a_previously_warmed_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Arc::new(
+        FilesystemRepository::new(dir.path().to_path_buf())
+            .await
+            .unwrap(),
+    );
+    let bytes = wat::parse_str(GUEST).unwrap();
+    let manifest = ArtifactManifest {
+        schema_version: 1,
+        main: Descriptor {
+            digest: Digest::new(&bytes),
+            size: u64::try_from(bytes.len()).unwrap(),
+            media_type: "application/wasm".into(),
+        },
+        runtime: RuntimeSpec::Wasm,
+        resources: None,
+    };
+    let artifact = repo
+        .publish(
+            ArtifactPublication::new(manifest.digest().unwrap(), manifest, bytes.clone().into())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut registry = RuntimeRegistry::default();
+    registry.register(RuntimeKind::Wasm, WasmEngine::default());
+    let pool = InstancePool::new(Arc::new(registry), PoolConfig::default());
+    pool.invoke(
+        worker::pool::PoolKey {
+            runtime: RuntimeKind::Wasm,
+            artifact,
+        },
+        runtime_core::RuntimeConfig {
+            artifact: bytes.into(),
+            limits: runtime_core::ExecutionLimits::default(),
+        },
+        request(),
+    )
+    .await
+    .unwrap();
+    let mut policy = WorkerPolicy::default();
+    policy.defaults.memory_bytes = 65535;
+    let worker = Worker::with_policy(pool, repo, policy).unwrap();
+    assert!(matches!(
+        worker.invoke(artifact, request()).await,
+        Err(WorkerError::Runtime(RuntimeError::ResourceExhausted(
+            "startup"
+        )))
+    ));
+}
+
+#[tokio::test]
+async fn unsupported_function_references_are_an_explicit_policy_failure() {
+    let source = GUEST
+        .replacen(
+            "(module",
+            "(module (type $f (func)) (func $target (type $f)) (elem declare func $target)",
+            1,
+        )
+        .replace(
+            "i64.const 68719476740",
+            "ref.func $target call_ref $f i64.const 68719476740",
+        );
+    let (worker, artifact, _dir) = setup(&source, None, WorkerPolicy::default()).await;
+    let error = worker.invoke(artifact, request()).await.unwrap_err();
+    assert_eq!(
+        error.category(),
+        worker::FailureCategory::FailedPrecondition
+    );
+    assert_eq!(
+        error.public_message(),
+        "FAILED_PRECONDITION: unsupported runtime feature: function references"
+    );
+}
+
 #[test]
 fn malformed_manifests_have_sanitized_invalid_argument_category() {
     let error = WorkerError::Artifact(artifact_core::ArtifactError::MalformedManifest);

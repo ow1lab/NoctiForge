@@ -62,6 +62,7 @@ async fn main() -> color_eyre::Result<()> {
     tracing::info!(address = %listener.local_addr()?, "Artifact server listening");
 
     tonic::transport::Server::builder()
+        .layer(tower::ServiceBuilder::new().map_response(artifact::transport_response))
         .add_service(
             ArtifactServiceServer::new(service)
                 .max_decoding_message_size(Artifact::transport_message_bytes(limits))

@@ -1,7 +1,7 @@
 use runtime_core::RuntimeError;
 use wasmparser::{
-    AbstractHeapType, CompositeInnerType, HeapType, MemoryType, Operator, Parser, Payload, TypeRef,
-    ValType,
+    AbstractHeapType, BlockType, CompositeInnerType, HeapType, MemoryType, Operator, Parser,
+    Payload, TypeRef, ValType,
 };
 
 // Result::map_err transfers ownership of its error to this conversion callback.
@@ -18,6 +18,27 @@ const fn memory(memory: MemoryType) -> Result<(), RuntimeError> {
         return Err(RuntimeError::UnsupportedFeature("memory64"));
     }
     Ok(())
+}
+
+fn table(ty: wasmparser::TableType) -> Result<(), RuntimeError> {
+    if ty.shared {
+        return Err(RuntimeError::UnsupportedFeature(
+            "shared-everything threads",
+        ));
+    }
+    if ty.table64 {
+        return Err(RuntimeError::UnsupportedFeature("memory64"));
+    }
+    value_type(ValType::Ref(ty.element_type))
+}
+
+fn global(ty: wasmparser::GlobalType) -> Result<(), RuntimeError> {
+    if ty.shared {
+        return Err(RuntimeError::UnsupportedFeature(
+            "shared-everything threads",
+        ));
+    }
+    value_type(ty.content_type)
 }
 
 fn value_type(ty: ValType) -> Result<(), RuntimeError> {
@@ -46,6 +67,9 @@ fn value_type(ty: ValType) -> Result<(), RuntimeError> {
                 "shared-everything threads",
             ));
         }
+        if !reference.is_nullable() || matches!(reference.heap_type(), HeapType::Concrete(_)) {
+            return Err(RuntimeError::UnsupportedFeature("function references"));
+        }
     }
     Ok(())
 }
@@ -61,6 +85,7 @@ const fn unsupported_operator(operator: &Operator<'_>) -> Option<&'static str> {
         (proposal @threads) => { Some("threads") };
         (proposal @shared_everything_threads) => { Some("shared-everything threads") };
         (proposal @gc) => { Some("WASM GC") };
+        (proposal @function_references) => { Some("function references") };
         (proposal @$proposal:ident) => { None };
     }
     wasmparser::for_each_operator!(classify)
@@ -80,8 +105,8 @@ pub fn check(artifact: &[u8]) -> Result<(), RuntimeError> {
                 for entry in imports.into_imports() {
                     match entry.map_err(parse_error)?.ty {
                         TypeRef::Memory(ty) => memory(ty)?,
-                        TypeRef::Table(ty) => value_type(ValType::Ref(ty.element_type))?,
-                        TypeRef::Global(ty) => value_type(ty.content_type)?,
+                        TypeRef::Table(ty) => table(ty)?,
+                        TypeRef::Global(ty) => global(ty)?,
                         _ => {}
                     }
                 }
@@ -109,13 +134,13 @@ pub fn check(artifact: &[u8]) -> Result<(), RuntimeError> {
                 }
             }
             Payload::TableSection(tables) => {
-                for table in tables {
-                    value_type(ValType::Ref(table.map_err(parse_error)?.ty.element_type))?;
+                for entry in tables {
+                    table(entry.map_err(parse_error)?.ty)?;
                 }
             }
             Payload::GlobalSection(globals) => {
-                for global in globals {
-                    value_type(global.map_err(parse_error)?.ty.content_type)?;
+                for entry in globals {
+                    global(entry.map_err(parse_error)?.ty)?;
                 }
             }
             Payload::CodeSectionEntry(body) => {
@@ -124,10 +149,34 @@ pub fn check(artifact: &[u8]) -> Result<(), RuntimeError> {
                 }
                 let mut operators = body.get_operators_reader().map_err(parse_error)?;
                 while !operators.eof() {
-                    if let Some(feature) =
-                        unsupported_operator(&operators.read().map_err(parse_error)?)
-                    {
+                    let operator = operators.read().map_err(parse_error)?;
+                    if let Some(feature) = unsupported_operator(&operator) {
                         return Err(RuntimeError::UnsupportedFeature(feature));
+                    }
+                    // Reference-types instructions can carry newer typed/nullability
+                    // immediates even when their opcode predates function references.
+                    match operator {
+                        Operator::RefNull { hty } => {
+                            if let Some(reference) = wasmparser::RefType::new(true, hty) {
+                                value_type(ValType::Ref(reference))?;
+                            }
+                        }
+                        Operator::TypedSelectMulti { tys } => {
+                            for ty in tys {
+                                value_type(ty)?;
+                            }
+                        }
+                        Operator::TypedSelect { ty }
+                        | Operator::Block {
+                            blockty: BlockType::Type(ty),
+                        }
+                        | Operator::Loop {
+                            blockty: BlockType::Type(ty),
+                        }
+                        | Operator::If {
+                            blockty: BlockType::Type(ty),
+                        } => value_type(ty)?,
+                        _ => {}
                     }
                 }
             }

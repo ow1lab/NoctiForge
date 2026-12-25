@@ -126,7 +126,8 @@ encoding; guest-reported responses are checked before host copying.
 
 Stores enforce a single nonshared linear memory and at most one table (initial
 size and growth), before instantiation and throughout idle retention. Threads,
-shared memory and WASM GC are unsupported. Failed/limited/timed-out instances are
+shared memory, WASM GC, memory64, and typed/non-nullable function references are
+unsupported. Ordinary nullable `funcref` tables remain supported. Failed/limited/timed-out instances are
 discarded rather than returned to idle storage.
 
 These are **not hard aggregate process-memory/RSS or CPU isolation**. Runtime

@@ -158,7 +158,7 @@ impl WasmEngine {
             return Err(RuntimeError::ResourceExhausted("startup"));
         }
         let mut linker = Linker::new(engine);
-        wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |ctx: &mut StoreData| &mut ctx.wasi)
+        wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx: &mut StoreData| &mut ctx.wasi)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;
         // No inherited environment, stdio, or preopened host directories.
         let mut store = Store::new(
@@ -420,6 +420,36 @@ mod tests {
             matches!(result, Err(RuntimeError::Execution(ref e)) if e.contains(message)),
             "{result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn wasi_clock_wait_cannot_bypass_handler_deadline() {
+        let source = r#"(module
+            (import "wasi_snapshot_preview1" "poll_oneoff"
+                (func $poll (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 512) "\0a\00")
+            (func (export "alloc") (param i32) (result i32) i32.const 1024)
+            (func (export "run") (param i32 i32) (result i64)
+                ;; One relative monotonic clock subscription, sleeping 150ms.
+                i32.const 16 i32.const 1 i32.store offset=16
+                i32.const 16 i64.const 150000000 i64.store offset=24
+                i32.const 16 i32.const 128 i32.const 1 i32.const 256 call $poll drop
+                i64.const 2199023255554)
+            (func (export "dealloc") (param i32 i32)))"#;
+        let mut instance = start_limited(
+            source,
+            ExecutionLimits {
+                handler_timeout: Duration::from_millis(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            instance.invoke(request()).await,
+            Err(RuntimeError::Timeout("handler"))
+        ));
     }
 
     #[tokio::test]
@@ -710,6 +740,16 @@ mod tests {
     async fn rejects_shared_memory_gc_and_thread_instructions_explicitly() {
         for (source, feature) in [
             ("(module (memory 1 1 shared))", "shared memory"),
+            ("(module (memory i64 1))", "memory64"),
+            ("(module (table i64 0 funcref))", "memory64"),
+            (
+                "(module (table shared 0 1 funcref))",
+                "shared-everything threads",
+            ),
+            (
+                "(module (global (shared i32) (i32.const 0)))",
+                "shared-everything threads",
+            ),
             ("(module (type (struct (field i32))))", "WASM GC"),
             ("(module (func (param anyref)))", "WASM GC"),
             ("(module (table 0 anyref))", "WASM GC"),
@@ -720,6 +760,29 @@ mod tests {
             assert!(
                 matches!(start(source).await, Err(RuntimeError::UnsupportedFeature(actual)) if actual == feature)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_function_reference_operators_and_types_explicitly() {
+        let source = guest(&[]).replacen(
+            "(module",
+            "(module (type $f (func)) (func $target (type $f)) (elem declare func $target)",
+            1,
+        );
+        for source in [
+            source.replace(
+                "(local $i i32)",
+                "(local $i i32) ref.func $target call_ref $f",
+            ),
+            source.replacen("(module", "(module (func (param (ref null $f)))", 1),
+            source.replacen("(module", "(module (func (param (ref func)))", 1),
+            source.replace("(local $i i32)", "(local $i i32) ref.null $f drop"),
+        ] {
+            assert!(matches!(
+                start(&source).await,
+                Err(RuntimeError::UnsupportedFeature("function references"))
+            ));
         }
     }
 

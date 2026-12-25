@@ -4,7 +4,7 @@ use artifact_core::{
     ArtifactError, ArtifactPublication, ArtifactReadLimits, ArtifactRepository, Digest,
     manifest::ArtifactManifest,
 };
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, codegen::http};
 
 use crate::artifact::{
     GetBlobRequest, GetBlobResponse, GetManifestRequest, GetManifestResponse, PublishRequest,
@@ -21,6 +21,26 @@ use crate::artifact::{
 )]
 pub mod artifact {
     tonic::include_proto!("noctiforge.artifact.v0");
+}
+
+/// Normalize tonic's pre-decode size rejection before it leaves the transport.
+/// Artifact handlers never emit `OutOfRange`; inspect only the protocol category,
+/// not decoder text or storage diagnostics.
+pub fn transport_response<B>(mut response: http::Response<B>) -> http::Response<B> {
+    if response
+        .headers()
+        .get("grpc-status")
+        .is_some_and(|value| value == "11")
+    {
+        let headers = response.headers_mut();
+        headers.insert("grpc-status", http::HeaderValue::from_static("8"));
+        headers.insert(
+            "grpc-message",
+            http::HeaderValue::from_static("RESOURCE_EXHAUSTED: artifact request limit exceeded"),
+        );
+        headers.remove("grpc-status-details-bin");
+    }
+    response
 }
 
 pub struct Artifact {

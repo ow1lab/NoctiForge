@@ -16,11 +16,11 @@ Requests and responses are Protobuf `InvokeRequest` / `InvokeResponse` messages 
 
 This replaces the old no-argument, five-result `run` ABI; old artifacts must be rebuilt with the SDK.
 
-WASI Preview 1 imports are linked without inherited environment variables, stdio, or preopened host directories.
+WASI Preview 1 imports are linked asynchronously without inherited environment variables, stdio, or preopened host directories. Asynchronous clock waits such as `poll_oneoff` remain cancellable and cannot block the executor past a guest phase deadline.
 
 ## Resource enforcement
 
-Limits are installed before instantiation and remain attached to the store while the instance is idle. The restricted baseline permits one non-shared WASM32 memory and at most one table. Threads/shared memory, WASM GC, and memory64 are rejected. Default linear memory is 64 MiB; the operator-owned default table cap is 100,000 elements. Initial allocation and growth both obey these limits.
+Limits are installed before instantiation and remain attached to the store while the instance is idle. The restricted baseline permits one non-shared WASM32 memory and at most one table. Threads/shared memory, WASM GC, memory64, and typed/non-nullable function references are rejected; ordinary nullable `funcref` tables remain supported. Default linear memory is 64 MiB; the operator-owned default table cap is 100,000 elements. Initial allocation and growth both obey these limits.
 
 `ExecutionLimits` uses bytes for memory and complete Protobuf envelopes, `Duration` for elapsed phase allowances, and Wasmtime fuel units for guest computation. Fuel is not milliseconds or a portable instruction count. Startup defaults to 10 seconds/50,000,000 fuel, allocation and deallocation each to 1 second/1,000,000 fuel, and the handler to 30 seconds/10,000,000 fuel. Allocation, handler, and deallocation reset fuel independently on every invocation; startup fuel is shared only by module start and optional reactor initialization. Host request encoding and bounded response copying/decoding are outside handler time/fuel. Request and response envelopes default to 1 MiB, including context and Problem details.
 

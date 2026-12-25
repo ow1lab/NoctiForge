@@ -122,11 +122,18 @@ cached manifest and blob remain executable. An uncached artifact with an
 unavailable required remote returns `UNAVAILABLE`. Without a remote, a local
 miss returns `NOT_FOUND`.
 
-Malformed digests and absent invocation messages return `INVALID_ARGUMENT`;
-unsupported runtimes return `FAILED_PRECONDITION`; unexpected errors return a
-sanitized `INTERNAL`. The existing pool waits for capacity rather than rejecting
-requests, so it does not produce `RESOURCE_EXHAUSTED`. There is no new default
-invocation timeout; clients may set their own RPC deadlines.
+Malformed digests, absent invocation messages, and malformed resource declarations
+return `INVALID_ARGUMENT`. Unsupported runtimes/features and declarations above
+Worker ceilings return `FAILED_PRECONDITION`. Artifact/envelope size and guest
+memory/table/fuel exhaustion return `RESOURCE_EXHAUSTED`; unexpected execution
+errors return a sanitized `INTERNAL`.
+
+The pool waits for capacity under the cumulative admission deadline rather than
+immediately rejecting saturation. Admission, download, startup, allocation,
+handler, and deallocation deadlines return `DEADLINE_EXCEEDED`. There is no single
+overall Worker invocation timeout: each phase has its own default allowance.
+Earlier client or scheduler deadlines remain outer boundaries and are never
+extended by Worker phase budgets.
 
 ## Lifecycle and testing
 
