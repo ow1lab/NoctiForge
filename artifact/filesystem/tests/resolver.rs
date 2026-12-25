@@ -140,7 +140,8 @@ async fn fallback_caches_manifests_and_blobs_for_offline_reads() {
     );
     assert_eq!(resolver.get_blob(&blob).await.unwrap(), content);
     assert_eq!(remote.reads.load(Ordering::SeqCst), reads);
-    let offline = ArtifactResolver::new(local, None);
+    let reopened = tracked(dir.path().join("local")).await.unwrap();
+    let offline = ArtifactResolver::new(reopened, None);
     assert_eq!(offline.get_manifest(&digest).await.unwrap(), manifest(blob));
     assert_eq!(offline.get_blob(&blob).await.unwrap(), content);
 }
@@ -248,7 +249,7 @@ async fn cleanup_is_local_only_and_remote_can_repopulate_cache() {
             .unwrap(),
         digest
     );
-    assert_eq!(LocalCleanup::new(path).clean(false).unwrap().files, 2);
+    assert_eq!(LocalCleanup::new(path).clean(false).unwrap().files, 1);
     assert_eq!(remote.reads.load(Ordering::SeqCst), 0);
     assert_eq!(
         resolver.get_manifest(&digest).await.unwrap(),
@@ -260,4 +261,52 @@ async fn cleanup_is_local_only_and_remote_can_repopulate_cache() {
         manifest(blob)
     );
     assert_eq!(resolver.get_blob(&blob).await.unwrap(), b"module"[..]);
+}
+
+#[tokio::test]
+async fn corrupt_local_sqlite_content_never_contacts_remote_or_repairs_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("local");
+    let local = tracked(path.clone()).await.unwrap();
+    let remote = tracked(dir.path().join("remote")).await.unwrap();
+    let content = Bytes::from_static(b"module");
+    let (blob, _) = local.inner.put_blob(content.clone()).await.unwrap();
+    let digest = local.inner.put_manifest(manifest(blob)).await.unwrap();
+    let _ = remote.inner.put_blob(content).await.unwrap();
+    let _ = remote.inner.put_manifest(manifest(blob)).await.unwrap();
+    let connection =
+        rusqlite::Connection::open(path.join("publication/artifacts.sqlite3")).unwrap();
+    connection
+        .execute(
+            "UPDATE blobs SET content = ?1",
+            [b"corrupt blob".as_slice()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE manifests SET content = ?1",
+            [b"corrupt manifest".as_slice()],
+        )
+        .unwrap();
+    let resolver = ArtifactResolver::new(local.clone(), Some(remote.clone()));
+    assert!(
+        matches!(resolver.get_blob(&blob).await, Err(ArtifactError::DigestMismatch { expected, .. }) if expected == blob)
+    );
+    assert!(
+        matches!(resolver.get_manifest(&digest).await, Err(ArtifactError::DigestMismatch { expected, .. }) if expected == digest)
+    );
+    assert!(
+        matches!(resolver.exist_blob(&blob).await, Err(ArtifactError::DigestMismatch { expected, .. }) if expected == blob)
+    );
+    assert_eq!(remote.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(local.writes.load(Ordering::SeqCst), 0);
+    let stored: Vec<u8> = connection
+        .query_row("SELECT content FROM blobs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, b"corrupt blob");
+    let stored: Vec<u8> = connection
+        .query_row("SELECT content FROM manifests", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, b"corrupt manifest");
 }

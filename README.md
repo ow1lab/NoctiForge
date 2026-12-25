@@ -40,12 +40,24 @@ The artifact protobuf namespace remains `v0`, but uploads now use a single
 `Publish` operation: upgrade the CLI and artifact server together. The old
 separate remote upload operations are no longer available.
 
-New publications are committed durably in SQLite under
+Publications and read-through cache entries are committed durably in SQLite under
 `publication/artifacts.sqlite3` inside the repository root. Incomplete transaction
-data is not published; SQLite rolls it back on failure or recovery after a
-restart. Existing `blob/` and `manifest/` contents remain readable without
-migration. Independent local cache population still uses those directories.
-Existing orphan blobs are not automatically deleted.
+data is not visible; SQLite rolls it back on failure or recovery after a restart.
+Cache population remains independent from complete-artifact publication: a blob
+can be cached before its manifest.
+
+**0.1.0 compatibility break:** old loose-file `blob/` and `manifest/` entries are
+ignored. There is no migration, importer, or read fallback. Normal operations do
+not delete those files, but local-only artifacts stored there are no longer
+accessible through the application; re-create them or fetch them from a remote.
+Existing SQLite publications remain usable without migration. Explicit `clean`
+still removes both SQLite storage and old loose files.
+
+Content reads verify digest integrity. Corrupt entries produce an integrity error,
+not a cache miss, even when a remote is available. Retrying a write accepts
+identical existing content but rejects corruption or conflicts without overwriting
+or automatically repairing it. Missing entries can still be fetched and cached
+for offline use. Existing orphan blobs are not automatically deleted.
 
 A lost response can mean publication committed but confirmation was lost. The CLI
 reports an **unknown publication outcome**; retry the same digest to confirm or

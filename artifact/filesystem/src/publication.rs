@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use artifact_core::{ArtifactError, ArtifactPublication, Digest};
+use artifact_core::{ArtifactError, ArtifactPublication, Digest, manifest::ArtifactManifest};
 use bytes::Bytes;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -20,7 +20,7 @@ impl PublicationStore {
     pub async fn open(root: PathBuf) -> Result<Self, ArtifactError> {
         let path = root.join(PUBLICATION_PATH).join(DATABASE_NAME);
         let store = Self { path };
-        // Cache-only repositories need no database. Opening an existing one
+        // Read-only empty repositories need no database. Opening an existing one
         // forces hot-journal recovery before the repository becomes available.
         store.run_if_present(|_| Ok(())).await?;
         Ok(store)
@@ -43,6 +43,44 @@ impl PublicationStore {
         })?
     }
 
+    pub async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError> {
+        let digest = Digest::new(&content);
+        let size = u64::try_from(content.len()).map_err(storage_error)?;
+        self.write(move |transaction| insert_blob(transaction, digest, &content))
+            .await?;
+        Ok((digest, size))
+    }
+
+    pub async fn put_manifest(&self, manifest: ArtifactManifest) -> Result<Digest, ArtifactError> {
+        let content = serde_yaml::to_string(&manifest)?.into_bytes();
+        let digest = Digest::new(&content);
+        self.write(move |transaction| {
+            insert_manifest(transaction, digest, manifest.main.digest, &content)
+        })
+        .await?;
+        Ok(digest)
+    }
+
+    async fn write<F>(&self, operation: F) -> Result<(), ArtifactError>
+    where
+        F: FnOnce(&Connection) -> Result<(), ArtifactError> + Send + 'static,
+    {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connect(&path)?;
+            if let Some(directory) = path.parent() {
+                sync_directory_ancestors(directory)?;
+            }
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+            operation(&transaction)?;
+            transaction.commit().map_err(storage_error)
+        })
+        .await
+        .map_err(storage_error)?
+    }
+
     pub async fn blob(&self, digest: Digest) -> Result<Option<Bytes>, ArtifactError> {
         self.run_if_present(move |connection| {
             read_content(
@@ -57,29 +95,9 @@ impl PublicationStore {
     }
 
     pub async fn manifest(&self, digest: Digest) -> Result<Option<Vec<u8>>, ArtifactError> {
-        self.run_if_present(move |connection| {
-            read_content(
-                &connection,
-                "SELECT content FROM manifests WHERE digest = ?1",
-                digest,
-            )
-        })
-        .await
-        .map(Option::flatten)
-    }
-
-    pub async fn contains_blob(&self, digest: Digest) -> Result<bool, ArtifactError> {
-        self.run_if_present(move |connection| {
-            connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM blobs WHERE digest = ?1)",
-                    [digest.to_string()],
-                    |row| row.get(0),
-                )
-                .map_err(storage_error)
-        })
-        .await
-        .map(|exists| exists.unwrap_or(false))
+        self.run_if_present(move |connection| read_manifest(&connection, digest))
+            .await
+            .map(Option::flatten)
     }
 
     async fn run_if_present<T, F>(&self, operation: F) -> Result<Option<T>, ArtifactError>
@@ -156,56 +174,15 @@ fn write_publication(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
     let blob_digest = publication.manifest().main.digest;
-    let existing = read_content(
-        &transaction,
-        "SELECT content FROM blobs WHERE digest = ?1",
-        blob_digest,
-    )?;
-    match existing {
-        Some(content) if content.as_slice() != publication.blob().as_ref() => {
-            return Err(storage_error("publication blob digest collision"));
-        }
-        Some(_) => {}
-        None => {
-            transaction
-                .execute(
-                    "INSERT INTO blobs (digest, content) VALUES (?1, ?2)",
-                    params![blob_digest.to_string(), publication.blob().as_ref()],
-                )
-                .map_err(storage_error)?;
-        }
-    }
+    insert_blob(&transaction, blob_digest, publication.blob())?;
     after_blob()?;
     let digest = publication.digest();
-    let existing: Option<(String, Vec<u8>)> = transaction
-        .query_row(
-            "SELECT blob_digest, content FROM manifests WHERE digest = ?1",
-            [digest.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(storage_error)?;
-    match existing {
-        Some((stored_blob, content))
-            if stored_blob != blob_digest.to_string()
-                || content != publication.manifest_content() =>
-        {
-            return Err(storage_error("publication manifest digest collision"));
-        }
-        Some(_) => {}
-        None => {
-            transaction
-                .execute(
-                    "INSERT INTO manifests (digest, blob_digest, content) VALUES (?1, ?2, ?3)",
-                    params![
-                        digest.to_string(),
-                        blob_digest.to_string(),
-                        publication.manifest_content()
-                    ],
-                )
-                .map_err(storage_error)?;
-        }
-    }
+    insert_manifest(
+        &transaction,
+        digest,
+        blob_digest,
+        publication.manifest_content(),
+    )?;
     // A commit error does not prove that the durable commit point was missed.
     // Preserve the address so callers can safely confirm it with an idempotent retry.
     transaction
@@ -215,6 +192,92 @@ fn write_publication(
             reason: error.to_string(),
         })?;
     Ok(digest)
+}
+
+fn insert_blob(
+    connection: &Connection,
+    digest: Digest,
+    content: &[u8],
+) -> Result<(), ArtifactError> {
+    match read_content(
+        connection,
+        "SELECT content FROM blobs WHERE digest = ?1",
+        digest,
+    )? {
+        Some(existing) if existing != content => Err(storage_error("blob digest collision")),
+        Some(_) => Ok(()),
+        None => {
+            connection
+                .execute(
+                    "INSERT INTO blobs (digest, content) VALUES (?1, ?2)",
+                    params![digest.to_string(), content],
+                )
+                .map_err(storage_error)?;
+            Ok(())
+        }
+    }
+}
+
+fn insert_manifest(
+    connection: &Connection,
+    digest: Digest,
+    blob_digest: Digest,
+    content: &[u8],
+) -> Result<(), ArtifactError> {
+    read_content(
+        connection,
+        "SELECT content FROM blobs WHERE digest = ?1",
+        blob_digest,
+    )?
+    .ok_or(ArtifactError::NotFound(blob_digest))?;
+    match read_manifest(connection, digest)? {
+        Some(existing) if existing != content => Err(storage_error("manifest digest collision")),
+        Some(_) => Ok(()),
+        None => {
+            connection
+                .execute(
+                    "INSERT INTO manifests (digest, blob_digest, content) VALUES (?1, ?2, ?3)",
+                    params![digest.to_string(), blob_digest.to_string(), content],
+                )
+                .map_err(storage_error)?;
+            Ok(())
+        }
+    }
+}
+
+fn read_manifest(
+    connection: &Connection,
+    digest: Digest,
+) -> Result<Option<Vec<u8>>, ArtifactError> {
+    let existing: Option<(String, Vec<u8>)> = connection
+        .query_row(
+            "SELECT blob_digest, content FROM manifests WHERE digest = ?1",
+            [digest.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    existing
+        .map(|(blob_digest, content)| {
+            verify_content(digest, &content)?;
+            let manifest: ArtifactManifest = serde_yaml::from_slice(&content)?;
+            if manifest.main.digest.to_string() != blob_digest {
+                return Err(storage_error("manifest blob reference conflict"));
+            }
+            Ok(content)
+        })
+        .transpose()
+}
+
+fn verify_content(digest: Digest, content: &[u8]) -> Result<(), ArtifactError> {
+    let actual = Digest::new(content);
+    if actual != digest {
+        return Err(ArtifactError::DigestMismatch {
+            expected: digest,
+            actual,
+        });
+    }
+    Ok(())
 }
 
 fn read_content(
@@ -227,13 +290,7 @@ fn read_content(
         .optional()
         .map_err(storage_error)?;
     if let Some(content) = &content {
-        let actual = Digest::new(content);
-        if actual != digest {
-            return Err(ArtifactError::DigestMismatch {
-                expected: digest,
-                actual,
-            });
-        }
+        verify_content(digest, content)?;
     }
     Ok(content)
 }
@@ -357,6 +414,10 @@ mod tests {
         };
         let root = PathBuf::from(root);
         let mode = std::env::var("FILESYSTEM_PUBLICATION_CRASH_MODE").unwrap();
+        if mode.starts_with("cache-") {
+            crash_cache_writer(&root, &mode);
+            return;
+        }
         let mut connection = connect(&root.join(PUBLICATION_PATH).join(DATABASE_NAME)).unwrap();
         sync_directory_ancestors(&root.join(PUBLICATION_PATH)).unwrap();
         let publication = crash_publication();
@@ -370,6 +431,62 @@ mod tests {
                 publication.digest()
             );
             mark_and_wait_for_kill(&root);
+        }
+    }
+
+    fn crash_cache_manifest() -> ArtifactManifest {
+        let mut manifest = crash_publication().manifest().clone();
+        // Force uncommitted manifest pages to spill just like the blob crash test.
+        manifest.main.media_type = "x".repeat(4 * 1024 * 1024);
+        manifest
+    }
+
+    fn crash_cache_writer(root: &Path, mode: &str) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let store = runtime
+            .block_on(PublicationStore::open(root.to_path_buf()))
+            .unwrap();
+        let publication = crash_publication();
+        let manifest = crash_cache_manifest();
+        let is_manifest = mode.contains("manifest");
+        if is_manifest {
+            let _ = runtime
+                .block_on(store.put_blob(publication.blob().clone()))
+                .unwrap();
+        }
+        if mode.ends_with("staged") {
+            let root = root.to_path_buf();
+            // Exercise the same transaction wrapper as independent cache puts,
+            // stopping after insertion and before commit on its blocking worker.
+            let _ = runtime.block_on(store.write(move |transaction| {
+                if is_manifest {
+                    let content = serde_yaml::to_string(&manifest).unwrap();
+                    insert_manifest(
+                        transaction,
+                        manifest.digest().unwrap(),
+                        manifest.main.digest,
+                        content.as_bytes(),
+                    )?;
+                } else {
+                    insert_blob(
+                        transaction,
+                        publication.manifest().main.digest,
+                        publication.blob(),
+                    )?;
+                }
+                mark_and_wait_for_kill(&root)
+            }));
+        } else {
+            if is_manifest {
+                let _ = runtime.block_on(store.put_manifest(manifest)).unwrap();
+            } else {
+                let _ = runtime
+                    .block_on(store.put_blob(publication.blob().clone()))
+                    .unwrap();
+            }
+            mark_and_wait_for_kill(root);
         }
     }
 
@@ -395,7 +512,7 @@ mod tests {
         wait_for_marker(root, &mut child);
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        if mode == "staged" {
+        if mode.ends_with("staged") {
             let journal = root
                 .join(PUBLICATION_PATH)
                 .join("artifacts.sqlite3-journal");
@@ -444,8 +561,8 @@ mod tests {
             repository.publish(existing.clone()).await.unwrap(),
             existing.digest()
         );
-        let legacy = Bytes::from_static(b"legacy cache must survive recovery");
-        let (legacy_digest, _) = repository.put_blob(legacy.clone()).await.unwrap();
+        let cached = Bytes::from_static(b"independent cache must survive recovery");
+        let (cached_digest, _) = repository.put_blob(cached.clone()).await.unwrap();
         drop(repository);
 
         kill_writer_at_marker(directory.path(), "staged");
@@ -474,7 +591,7 @@ mod tests {
                 .unwrap(),
             *existing.blob()
         );
-        assert_eq!(reopened.get_blob(&legacy_digest).await.unwrap(), legacy);
+        assert_eq!(reopened.get_blob(&cached_digest).await.unwrap(), cached);
         assert_eq!(
             reopened.publish(crashed.clone()).await.unwrap(),
             crashed.digest()
@@ -511,6 +628,77 @@ mod tests {
             reopened.publish(committed.clone()).await.unwrap(),
             committed.digest()
         );
+    }
+
+    #[tokio::test]
+    async fn cache_process_crashes_recover_atomic_writes_and_allow_retries() {
+        for mode in [
+            "cache-blob-staged",
+            "cache-blob-committed",
+            "cache-manifest-staged",
+            "cache-manifest-committed",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let repository = FilesystemRepository::new(directory.path().to_path_buf())
+                .await
+                .unwrap();
+            let existing = publication(
+                Bytes::from_static(b"previous cache entry"),
+                "application/wasm",
+            );
+            let _ = repository.publish(existing.clone()).await.unwrap();
+            drop(repository);
+            kill_writer_at_marker(directory.path(), mode);
+            let reopened = FilesystemRepository::new(directory.path().to_path_buf())
+                .await
+                .unwrap();
+            let publication = crash_publication();
+            let manifest = crash_cache_manifest();
+            let blob_digest = publication.manifest().main.digest;
+            let digest = manifest.digest().unwrap();
+            let committed = mode.ends_with("committed");
+            let is_manifest = mode.contains("manifest");
+            assert_eq!(
+                reopened.exist_blob(&blob_digest).await.unwrap(),
+                is_manifest || committed
+            );
+            if is_manifest && committed {
+                assert_eq!(reopened.get_manifest(&digest).await.unwrap(), manifest);
+            } else {
+                assert!(matches!(
+                    reopened.get_manifest(&digest).await,
+                    Err(ArtifactError::NotFound(_))
+                ));
+            }
+            assert_eq!(
+                reopened
+                    .get_blob(&existing.manifest().main.digest)
+                    .await
+                    .unwrap(),
+                *existing.blob()
+            );
+            assert_eq!(
+                reopened.get_manifest(&existing.digest()).await.unwrap(),
+                *existing.manifest()
+            );
+            assert_eq!(
+                reopened
+                    .put_blob(publication.blob().clone())
+                    .await
+                    .unwrap()
+                    .0,
+                blob_digest
+            );
+            assert_eq!(
+                reopened.put_manifest(manifest.clone()).await.unwrap(),
+                digest
+            );
+            assert_eq!(
+                reopened.get_blob(&blob_digest).await.unwrap(),
+                *publication.blob()
+            );
+            assert_eq!(reopened.get_manifest(&digest).await.unwrap(), manifest);
+        }
     }
 
     #[tokio::test]
@@ -554,7 +742,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             repository.publish(publication).await,
-            Err(ArtifactError::Storage(_))
+            Err(ArtifactError::DigestMismatch { .. })
         ));
         let content: Vec<u8> = connection
             .query_row("SELECT content FROM manifests", [], |row| row.get(0))

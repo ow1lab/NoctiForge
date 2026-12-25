@@ -85,7 +85,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn push_validates_legacy_manifest_before_destination_publication() {
+    async fn push_validates_cached_manifest_before_destination_publication() {
         let blob = Bytes::from_static(b"compressed wasm");
         let size = u64::try_from(blob.len()).unwrap();
         for (schema_version, declared_size) in [(2, size), (1, u64::MAX)] {
@@ -94,7 +94,7 @@ mod tests {
                 .await
                 .unwrap();
             let (blob_digest, _) = source.put_blob(blob.clone()).await.unwrap();
-            // Legacy cache writes permit manifests that publication must reject.
+            // Independent cache writes permit manifests that publication must reject.
             let digest = source
                 .put_manifest(ArtifactManifest {
                     schema_version,
@@ -131,7 +131,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn push_validates_legacy_blob_before_destination_publication() {
+    async fn push_rejects_corrupt_sqlite_blob_before_destination_publication() {
         let directory = tempfile::tempdir().unwrap();
         let source = FilesystemRepository::new(directory.path().to_path_buf())
             .await
@@ -150,15 +150,17 @@ mod tests {
             })
             .await
             .unwrap();
-        let address = blob_digest.to_string();
-        let (prefix, suffix) = address.split_at(2);
         let corrupt_blob = b"corrupted wasm";
-        tokio::fs::write(
-            directory.path().join("blob").join(prefix).join(suffix),
-            corrupt_blob,
-        )
-        .await
-        .unwrap();
+        let connection =
+            rusqlite::Connection::open(directory.path().join("publication/artifacts.sqlite3"))
+                .unwrap();
+        connection
+            .execute(
+                "UPDATE blobs SET content = ?1 WHERE digest = ?2",
+                rusqlite::params![corrupt_blob.as_slice(), blob_digest.to_string()],
+            )
+            .unwrap();
+        drop(connection);
         let destination = RecordingRepository::default();
 
         let error = push_artifact(&source, &destination, digest)

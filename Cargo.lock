@@ -366,6 +366,7 @@ dependencies = [
  "noctiforge-protocol",
  "runtime-core",
  "runtime-wasm",
+ "rusqlite",
  "tempfile",
  "tokio",
  "tracing",

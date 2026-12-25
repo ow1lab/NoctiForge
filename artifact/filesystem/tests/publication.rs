@@ -92,12 +92,7 @@ async fn validated_publication_is_readable_after_reopen_and_idempotent_retry() {
             .is_file()
     );
     assert!(!directory.path().join("manifest").exists());
-    assert_eq!(
-        std::fs::read_dir(directory.path().join("blob"))
-            .unwrap()
-            .count(),
-        0
-    );
+    assert!(!directory.path().join("blob").exists());
 }
 
 #[tokio::test]
@@ -138,16 +133,24 @@ async fn invalid_publications_do_not_create_storage_or_expose_content() {
 }
 
 #[tokio::test]
-async fn publications_share_blobs_and_preserve_legacy_cache_contents() {
+async fn publications_share_blobs_and_independent_cache_contents() {
     let directory = tempfile::tempdir().unwrap();
     let repository = FilesystemRepository::new(directory.path().to_path_buf())
         .await
         .unwrap();
     let blob = Bytes::from_static(b"shared module");
     let (blob_digest, _) = repository.put_blob(blob.clone()).await.unwrap();
-    let legacy = manifest(&blob, "legacy/wasm");
-    let legacy_digest = repository.put_manifest(legacy.clone()).await.unwrap();
-    assert!(!directory.path().join("publication").exists());
+    let cached_manifest = manifest(&blob, "cache/wasm");
+    let cached_digest = repository
+        .put_manifest(cached_manifest.clone())
+        .await
+        .unwrap();
+    assert!(
+        directory
+            .path()
+            .join("publication/artifacts.sqlite3")
+            .is_file()
+    );
     let first = publication(blob.clone(), "application/wasm");
     let second = publication(blob.clone(), "application/alternate-wasm");
     assert_ne!(first.digest(), second.digest());
@@ -162,8 +165,8 @@ async fn publications_share_blobs_and_preserve_legacy_cache_contents() {
     assert_published(&repository, &first).await;
     assert_published(&repository, &second).await;
     assert_eq!(
-        repository.get_manifest(&legacy_digest).await.unwrap(),
-        legacy
+        repository.get_manifest(&cached_digest).await.unwrap(),
+        cached_manifest
     );
     assert_eq!(repository.get_blob(&blob_digest).await.unwrap(), blob);
 
@@ -172,11 +175,14 @@ async fn publications_share_blobs_and_preserve_legacy_cache_contents() {
         .unwrap();
     assert_published(&reopened, &first).await;
     assert_published(&reopened, &second).await;
-    assert_eq!(reopened.get_manifest(&legacy_digest).await.unwrap(), legacy);
+    assert_eq!(
+        reopened.get_manifest(&cached_digest).await.unwrap(),
+        cached_manifest
+    );
 }
 
 #[tokio::test]
-async fn committed_publications_take_precedence_over_legacy_trees() {
+async fn committed_publications_ignore_legacy_trees() {
     let directory = tempfile::tempdir().unwrap();
     let repository = FilesystemRepository::new(directory.path().to_path_buf())
         .await
@@ -210,11 +216,9 @@ async fn committed_publications_take_precedence_over_legacy_trees() {
     ] {
         let hex = digest.to_string();
         let (prefix, suffix) = hex.split_at(2);
-        std::fs::write(
-            directory.path().join(tree).join(prefix).join(suffix),
-            b"corrupt legacy cache",
-        )
-        .unwrap();
+        let path = directory.path().join(tree).join(prefix).join(suffix);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"corrupt legacy cache").unwrap();
     }
     assert_published(&repository, &publication).await;
 }
@@ -264,7 +268,7 @@ async fn concurrent_same_and_different_publications_are_idempotent() {
 }
 
 #[tokio::test]
-async fn manifest_write_failure_rolls_back_without_removing_shared_or_legacy_blobs() {
+async fn manifest_write_failure_rolls_back_without_removing_shared_or_cached_blobs() {
     let directory = tempfile::tempdir().unwrap();
     let repository = FilesystemRepository::new(directory.path().to_path_buf())
         .await
@@ -277,8 +281,8 @@ async fn manifest_write_failure_rolls_back_without_removing_shared_or_legacy_blo
         repository.publish(existing.clone()).await.unwrap(),
         existing.digest()
     );
-    let legacy = Bytes::from_static(b"preexisting legacy blob");
-    let (legacy_digest, _) = repository.put_blob(legacy.clone()).await.unwrap();
+    let cached_blob = Bytes::from_static(b"preexisting cached blob");
+    let (cached_digest, _) = repository.put_blob(cached_blob.clone()).await.unwrap();
 
     // Intentional storage fault injection: reject the second transactional write
     // through SQLite itself, without adding a test-only public interface.
@@ -295,7 +299,7 @@ async fn manifest_write_failure_rolls_back_without_removing_shared_or_legacy_blo
         "application/wasm",
     );
     let shared = publication(existing.blob().clone(), "application/alternate-wasm");
-    let cached = publication(legacy.clone(), "application/wasm");
+    let cached = publication(cached_blob.clone(), "application/wasm");
     for publication in [&new, &shared, &cached] {
         assert!(matches!(
             repository.publish(publication.clone()).await,
@@ -317,7 +321,10 @@ async fn manifest_write_failure_rolls_back_without_removing_shared_or_legacy_blo
         Err(ArtifactError::NotFound(_))
     ));
     assert_published(&repository, &existing).await;
-    assert_eq!(repository.get_blob(&legacy_digest).await.unwrap(), legacy);
+    assert_eq!(
+        repository.get_blob(&cached_digest).await.unwrap(),
+        cached_blob
+    );
     connection
         .execute_batch("DROP TRIGGER reject_publication;")
         .unwrap();
@@ -341,5 +348,8 @@ async fn manifest_write_failure_rolls_back_without_removing_shared_or_legacy_blo
         assert_published(&reopened, publication).await;
     }
     assert_published(&reopened, &existing).await;
-    assert_eq!(reopened.get_blob(&legacy_digest).await.unwrap(), legacy);
+    assert_eq!(
+        reopened.get_blob(&cached_digest).await.unwrap(),
+        cached_blob
+    );
 }
