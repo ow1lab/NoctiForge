@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use crate::{
-    ArtifactError, ArtifactPublication, ArtifactRepository, Digest, manifest::ArtifactManifest,
+    ArtifactError, ArtifactPublication, ArtifactReadLimits, ArtifactRepository, Digest, WorkLease,
+    manifest::ArtifactManifest,
 };
 
 /// A local-first repository with optional read-through remote caching.
@@ -68,6 +69,113 @@ impl ArtifactRepository for ArtifactResolver {
         verify(*digest, cached_digest)?;
         tracing::info!(%digest, size = content.len(), "Remote blob verified and cached locally");
         Ok(content)
+    }
+
+    async fn get_blob_bounded(
+        &self,
+        digest: &Digest,
+        max_bytes: usize,
+    ) -> Result<Bytes, ArtifactError> {
+        self.get_blob_leased(digest, max_bytes, Arc::new(())).await
+    }
+
+    async fn get_blob_leased(
+        &self,
+        digest: &Digest,
+        max_bytes: usize,
+        lease: WorkLease,
+    ) -> Result<Bytes, ArtifactError> {
+        match self
+            .local
+            .get_blob_leased(digest, max_bytes, Arc::clone(&lease))
+            .await
+        {
+            Ok(content) => return Ok(content),
+            Err(ArtifactError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+        let content = self
+            .remote(*digest)?
+            .get_blob_leased(digest, max_bytes, Arc::clone(&lease))
+            .await?;
+        verify(*digest, Digest::new(&content))?;
+        let (cached_digest, _) = self.local.put_blob_leased(content.clone(), lease).await?;
+        verify(*digest, cached_digest)?;
+        Ok(content)
+    }
+
+    async fn get_manifest_bounded(
+        &self,
+        digest: &Digest,
+        limits: ArtifactReadLimits,
+    ) -> Result<ArtifactManifest, ArtifactError> {
+        self.get_manifest_leased(digest, limits, Arc::new(())).await
+    }
+
+    async fn get_manifest_leased(
+        &self,
+        digest: &Digest,
+        limits: ArtifactReadLimits,
+        lease: WorkLease,
+    ) -> Result<ArtifactManifest, ArtifactError> {
+        match self
+            .local
+            .get_manifest_leased(digest, limits, Arc::clone(&lease))
+            .await
+        {
+            Ok(manifest) => return Ok(manifest),
+            Err(ArtifactError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+        let manifest = self
+            .remote(*digest)?
+            .get_manifest_leased(digest, limits, lease)
+            .await?;
+        manifest.validate()?;
+        let serialized = serde_yaml::to_string(&manifest)?;
+        verify(*digest, Digest::new(serialized.as_bytes()))?;
+        // Do not fetch the blob inside a manifest fetch: each logical download has
+        // its own retry/time budget. Cache the manifest only after cache_manifest.
+        Ok(manifest)
+    }
+
+    async fn cache_manifest(
+        &self,
+        digest: &Digest,
+        manifest: ArtifactManifest,
+    ) -> Result<(), ArtifactError> {
+        self.cache_manifest_leased(digest, manifest, Arc::new(()))
+            .await
+    }
+
+    async fn cache_manifest_leased(
+        &self,
+        digest: &Digest,
+        manifest: ArtifactManifest,
+        lease: WorkLease,
+    ) -> Result<(), ArtifactError> {
+        manifest.validate()?;
+        verify(*digest, manifest.digest()?)?;
+        verify(
+            *digest,
+            self.local.put_manifest_leased(manifest, lease).await?,
+        )
+    }
+
+    async fn put_blob_leased(
+        &self,
+        content: Bytes,
+        lease: WorkLease,
+    ) -> Result<(Digest, u64), ArtifactError> {
+        self.local.put_blob_leased(content, lease).await
+    }
+
+    async fn put_manifest_leased(
+        &self,
+        manifest: ArtifactManifest,
+        lease: WorkLease,
+    ) -> Result<Digest, ArtifactError> {
+        self.local.put_manifest_leased(manifest, lease).await
     }
 
     async fn exist_blob(&self, digest: &Digest) -> Result<bool, ArtifactError> {

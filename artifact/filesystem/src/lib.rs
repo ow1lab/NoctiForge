@@ -7,7 +7,8 @@ use bytes::Bytes;
 use std::path::PathBuf;
 
 use artifact_core::{
-    ArtifactError, ArtifactPublication, ArtifactRepository, Digest, manifest::ArtifactManifest,
+    ArtifactError, ArtifactPublication, ArtifactReadLimits, ArtifactRepository, Digest, WorkLease,
+    manifest::ArtifactManifest,
 };
 use publication::PublicationStore;
 
@@ -40,6 +41,76 @@ impl ArtifactRepository for FilesystemRepository {
             .blob(*digest)
             .await?
             .ok_or(ArtifactError::NotFound(*digest))
+    }
+
+    async fn get_blob_bounded(
+        &self,
+        digest: &Digest,
+        max_bytes: usize,
+    ) -> Result<Bytes, ArtifactError> {
+        self.publications
+            .blob_bounded(*digest, max_bytes)
+            .await?
+            .ok_or(ArtifactError::NotFound(*digest))
+    }
+
+    async fn get_manifest_bounded(
+        &self,
+        digest: &Digest,
+        limits: ArtifactReadLimits,
+    ) -> Result<ArtifactManifest, ArtifactError> {
+        let content = self
+            .publications
+            .manifest_bounded(*digest, limits.manifest_bytes)
+            .await?
+            .ok_or(ArtifactError::NotFound(*digest))?;
+        Ok(serde_yaml::from_slice(&content)?)
+    }
+
+    async fn get_blob_leased(
+        &self,
+        digest: &Digest,
+        max_bytes: usize,
+        lease: WorkLease,
+    ) -> Result<Bytes, ArtifactError> {
+        self.publications
+            .blob_leased(*digest, max_bytes, Some(lease))
+            .await?
+            .ok_or(ArtifactError::NotFound(*digest))
+    }
+
+    async fn get_manifest_leased(
+        &self,
+        digest: &Digest,
+        limits: ArtifactReadLimits,
+        lease: WorkLease,
+    ) -> Result<ArtifactManifest, ArtifactError> {
+        let content = self
+            .publications
+            .manifest_leased(*digest, limits.manifest_bytes, Some(lease))
+            .await?
+            .ok_or(ArtifactError::NotFound(*digest))?;
+        Ok(serde_yaml::from_slice(&content)?)
+    }
+
+    async fn put_blob_leased(
+        &self,
+        content: Bytes,
+        lease: WorkLease,
+    ) -> Result<(Digest, u64), ArtifactError> {
+        self.publications
+            .put_blob_leased(content, Some(lease))
+            .await
+    }
+
+    async fn put_manifest_leased(
+        &self,
+        manifest: ArtifactManifest,
+        lease: WorkLease,
+    ) -> Result<Digest, ArtifactError> {
+        self.publications
+            .put_manifest_leased(manifest, Some(lease))
+            .await
     }
 
     async fn exist_blob(&self, digest: &Digest) -> Result<bool, ArtifactError> {

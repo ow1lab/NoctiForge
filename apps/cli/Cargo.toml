@@ -13,6 +13,8 @@ filesystem.workspace = true
 noctiforge-protocol.workspace = true
 runtime-core.workspace = true
 runtime-wasm.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_yaml.workspace = true
 tokio = { workspace = true, features = ["full"] }
 worker.workspace = true
 tracing.workspace = true

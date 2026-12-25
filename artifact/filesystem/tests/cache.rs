@@ -19,6 +19,7 @@ fn manifest(blob: &Bytes) -> ArtifactManifest {
             media_type: "application/wasm".to_owned(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: None,
     }
 }
 

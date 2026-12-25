@@ -12,6 +12,7 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["full"] }
 wasmtime.workspace = true
+wasmparser = "0.261"
 wasmtime-wasi = { workspace = true, features = ["p1"] }
 
 [dev-dependencies]

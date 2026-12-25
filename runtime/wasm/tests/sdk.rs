@@ -1,6 +1,6 @@
 //! Opt-in end-to-end test against the Rust SDK's compiled examples/echo artifact.
 use noctiforge_protocol::invocation::invoke_response::Result as InvocationResult;
-use runtime_core::{Context, InvokeRequest, Runtime, RuntimeConfig};
+use runtime_core::{Context, ExecutionLimits, InvokeRequest, Runtime, RuntimeConfig};
 use runtime_wasm::WasmEngine;
 
 #[tokio::test]
@@ -10,7 +10,10 @@ async fn invokes_rust_sdk_echo() {
     let path = std::env::var("NOCTIFORGE_SDK_WASM").expect("set NOCTIFORGE_SDK_WASM");
     let artifact = std::fs::read(path).expect("read SDK Wasm artifact").into();
     let mut instance = WasmEngine::default()
-        .start(RuntimeConfig { artifact })
+        .start(RuntimeConfig {
+            artifact,
+            limits: ExecutionLimits::default(),
+        })
         .await
         .unwrap();
     for (payload, context, expected) in [

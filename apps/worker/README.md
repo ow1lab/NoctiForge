@@ -24,6 +24,7 @@ cargo run -p noctiforge-worker -- \
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:50052` | gRPC socket address |
 | `--storage-path` | `/var/lib/noctiforge/artifact` | Writable filesystem repository/cache |
+| `--resource-policy` | unset | Operator YAML resource policy; omitted fields use safe built-in defaults |
 | `--remote` | unset | Optional `http://` or `https://` artifact endpoint |
 | `--max-concurrency` | `30` | Positive pool invocation capacity |
 | `--max-idle-instances` | `60` | Global idle instance limit; zero disables reuse |
@@ -38,10 +39,26 @@ artifacts using the existing resolver. HTTPS uses native certificate roots.
 
 The listener is plaintext and unauthenticated; keep it on loopback or behind a
 trusted authenticated TLS proxy. No server reflection is enabled. Tonic's default
-message size limits apply.
+message decoding is bounded by the configured complete-request allowance plus
+routing-envelope overhead; encoding permits the configured response ceiling.
 
 Use `cargo run -p noctiforge-worker -- --help` for command help. See the
 [CLI guide](../cli/README.md) for importing and publishing artifacts.
+
+## Shared resource limits
+
+The Worker owns immutable default limits and hard ceilings. Optional artifact
+manifest declarations select memory, handler duration/fuel, and complete response
+allowances within those ceilings. Artifact preparation, admission, cold startup,
+allocation, handler, and deallocation have independent bounds. Failed instances
+are discarded; blocking work retains capacity until actual completion.
+
+Use `--resource-policy worker-policy.yaml` to configure policy. The same file is
+accepted by CLI `invoke`. See [resource policy](../../docs/resource-policy.md)
+for the complete YAML example, defaults/units, exact public error categories,
+scheduler outer-deadline behavior, validation commands, and in-process isolation
+limitations. Scheduler selection is not resource-aware and never retries a guest
+execution failure on another Worker.
 
 ## Optional scheduler registration
 
@@ -105,11 +122,18 @@ cached manifest and blob remain executable. An uncached artifact with an
 unavailable required remote returns `UNAVAILABLE`. Without a remote, a local
 miss returns `NOT_FOUND`.
 
-Malformed digests and absent invocation messages return `INVALID_ARGUMENT`;
-unsupported runtimes return `FAILED_PRECONDITION`; unexpected errors return a
-sanitized `INTERNAL`. The existing pool waits for capacity rather than rejecting
-requests, so it does not produce `RESOURCE_EXHAUSTED`. There is no new default
-invocation timeout; clients may set their own RPC deadlines.
+Malformed digests, absent invocation messages, and malformed resource declarations
+return `INVALID_ARGUMENT`. Unsupported runtimes/features and declarations above
+Worker ceilings return `FAILED_PRECONDITION`. Artifact/envelope size and guest
+memory/table/fuel exhaustion return `RESOURCE_EXHAUSTED`; unexpected execution
+errors return a sanitized `INTERNAL`.
+
+The pool waits for capacity under the cumulative admission deadline rather than
+immediately rejecting saturation. Admission, download, startup, allocation,
+handler, and deallocation deadlines return `DEADLINE_EXCEEDED`. There is no single
+overall Worker invocation timeout: each phase has its own default allowance.
+Earlier client or scheduler deadlines remain outer boundaries and are never
+extended by Worker phase budgets.
 
 ## Lifecycle and testing
 

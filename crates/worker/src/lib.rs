@@ -1,5 +1,11 @@
 pub mod config;
 pub mod error;
+mod failure;
+mod policy;
+mod policy_yaml;
 pub mod pool;
 pub mod registry;
 pub mod worker;
+pub use failure::FailureCategory;
+pub use policy::WorkerPolicy;
+pub use worker::Worker;

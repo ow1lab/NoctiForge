@@ -1,5 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -17,6 +18,9 @@ use worker::{pool::InstancePool, registry::RuntimeRegistry, worker::Worker};
 pub struct InvokeArgs {
     pub digest: Digest,
     pub payload: String,
+    /// Operator-owned YAML resource policy; omitted fields use safe defaults.
+    #[arg(long)]
+    pub resource_policy: Option<PathBuf>,
 
     #[command(flatten)]
     pub remote: super::remote::RemoteArgs,
@@ -52,7 +56,14 @@ pub async fn run(args: &InvokeArgs) -> Result {
         "Configured local-first artifact resolution"
     );
     let resolver = Arc::new(ArtifactResolver::new(filesystem, remote));
-    let worker = Worker::new(pool, resolver);
+    let policy = if let Some(path) = &args.resource_policy {
+        worker::WorkerPolicy::from_yaml(&tokio::fs::read_to_string(path).await?)
+            .map_err(|error| eyre!(error.public_message()))?
+    } else {
+        worker::WorkerPolicy::default()
+    };
+    let worker = Worker::with_policy(pool, resolver, policy)
+        .map_err(|error| eyre!(error.public_message()))?;
 
     let response = worker
         .invoke(
@@ -62,7 +73,11 @@ pub async fn run(args: &InvokeArgs) -> Result {
                 context: Some(Context::default()),
             },
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            tracing::warn!(category = ?error.category(), "Worker invocation failed");
+            eyre!(error.public_message())
+        })?;
 
     match response.result {
         Some(InvocationResult::Output(output)) => {

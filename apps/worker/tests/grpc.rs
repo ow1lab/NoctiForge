@@ -47,6 +47,7 @@ async fn standalone_worker_invokes_known_wasm() {
                 media_type: "application/wasm".into(),
             },
             runtime: RuntimeSpec::Wasm,
+            resources: None,
         })
         .await
         .unwrap();

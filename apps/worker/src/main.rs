@@ -25,9 +25,13 @@ async fn serve(
 ) -> Result<(), tonic::transport::Error> {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tonic::transport::Server::builder()
-        .add_service(WorkerServiceServer::new(service::Service::new(Arc::clone(
-            &worker,
-        ))))
+        .layer(tower::ServiceBuilder::new().map_response(error::transport_response))
+        .add_service(
+            WorkerServiceServer::new(service::Service::new(Arc::clone(&worker)))
+                // Routing digest and nested-message tags are outside the invocation cap.
+                .max_decoding_message_size(worker.request_limit().saturating_add(128))
+                .max_encoding_message_size(worker.response_limit()),
+        )
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
             let _ = stopped.await;
         });
@@ -115,6 +119,11 @@ async fn main() -> color_eyre::Result<()> {
     } else {
         None
     };
+    let policy = if let Some(path) = &config.resource_policy {
+        worker::WorkerPolicy::from_yaml(&tokio::fs::read_to_string(path).await?)?
+    } else {
+        worker::WorkerPolicy::default()
+    };
     let local = Arc::new(FilesystemRepository::new(config.storage_path.clone()).await?);
     let pool_config = config.pool()?;
     let remote = config
@@ -126,10 +135,11 @@ async fn main() -> color_eyre::Result<()> {
     let mut registry = RuntimeRegistry::default();
     registry.register(RuntimeKind::Wasm, WasmEngine::default());
     let interval = pool_config.cleanup_interval;
-    let worker = Arc::new(Worker::new(
+    let worker = Arc::new(Worker::with_policy(
         InstancePool::new(Arc::new(registry), pool_config),
         resolver,
-    ));
+        policy,
+    )?);
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(address = %listener.local_addr()?, "Worker server listening");
     let (stop_registration, stopped) = tokio::sync::watch::channel(false);
