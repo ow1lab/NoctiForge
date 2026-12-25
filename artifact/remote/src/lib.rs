@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use artifact_core::{
-    ArtifactError, ArtifactPublication, ArtifactRepository, Digest, manifest::ArtifactManifest,
+    ArtifactError, ArtifactPublication, ArtifactReadLimits, ArtifactRepository, Digest,
+    manifest::ArtifactManifest,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -17,12 +18,23 @@ use tonic::{
 /// gRPC artifact repository. Construction never connects to the server.
 pub struct RemoteRepository {
     endpoint: String,
+    limits: ArtifactReadLimits,
 }
 
 impl RemoteRepository {
     #[must_use]
-    pub const fn new(endpoint: String) -> Self {
-        Self { endpoint }
+    pub fn new(endpoint: String) -> Self {
+        Self {
+            endpoint,
+            limits: ArtifactReadLimits::default(),
+        }
+    }
+
+    /// Transfer limits for publication and ordinary reads. Worker bounded reads
+    /// still supply their own independent policy explicitly.
+    #[must_use]
+    pub const fn with_limits(endpoint: String, limits: ArtifactReadLimits) -> Self {
+        Self { endpoint, limits }
     }
 
     fn endpoint(&self) -> Result<Endpoint, ArtifactError> {
@@ -68,12 +80,15 @@ fn remote_error(error: impl std::fmt::Display) -> ArtifactError {
 }
 
 fn read_error(error: Status, digest: Digest) -> ArtifactError {
-    if error.code() == Code::NotFound {
-        tracing::debug!(%digest, "Artifact not found remotely");
-        ArtifactError::NotFound(digest)
-    } else {
-        tracing::warn!(%digest, code = ?error.code(), "Remote artifact request failed");
-        remote_error(error)
+    match error.code() {
+        Code::NotFound => ArtifactError::NotFound(digest),
+        Code::InvalidArgument => ArtifactError::MalformedManifest,
+        Code::DeadlineExceeded => ArtifactError::Timeout,
+        Code::Unavailable => ArtifactError::Unavailable(error.to_string()),
+        Code::ResourceExhausted | Code::OutOfRange => {
+            ArtifactError::ResourceExhausted("artifact transfer")
+        }
+        _ => remote_error(error),
     }
 }
 
@@ -102,6 +117,13 @@ fn verify(digest: Digest, content: &[u8]) -> Result<(), ArtifactError> {
 #[async_trait]
 impl ArtifactRepository for RemoteRepository {
     async fn publish(&self, publication: ArtifactPublication) -> Result<Digest, ArtifactError> {
+        let limits = self.limits;
+        if publication.blob().len() > limits.blob_bytes {
+            return Err(ArtifactError::ResourceExhausted("stored artifact"));
+        }
+        if publication.manifest_content().len() > limits.manifest_bytes {
+            return Err(ArtifactError::ResourceExhausted("manifest"));
+        }
         let digest = publication.digest();
         let request = PublishRequest {
             expected_digest: digest.to_string(),
@@ -111,6 +133,12 @@ impl ArtifactRepository for RemoteRepository {
         tracing::debug!(%digest, size = request.blob.len(), "Publishing remote artifact");
         let response = self
             .client()?
+            .max_encoding_message_size(
+                limits
+                    .blob_bytes
+                    .saturating_add(limits.manifest_bytes)
+                    .saturating_add(128),
+            )
             .publish(request)
             .await
             .map_err(|error| publication_error(error, digest))?
@@ -138,15 +166,28 @@ impl ArtifactRepository for RemoteRepository {
     }
 
     async fn get_blob(&self, digest: &Digest) -> Result<Bytes, ArtifactError> {
+        self.get_blob_bounded(digest, self.limits.blob_bytes).await
+    }
+
+    async fn get_blob_bounded(
+        &self,
+        digest: &Digest,
+        max_bytes: usize,
+    ) -> Result<Bytes, ArtifactError> {
         tracing::debug!(%digest, "Requesting remote blob");
         let response = self
             .client()?
+            // Bytes field key + varint length, with room for envelope overhead.
+            .max_decoding_message_size(max_bytes.saturating_add(16))
             .get_blob(GetBlobRequest {
                 digest: digest.to_string(),
             })
             .await
             .map_err(|error| read_error(error, *digest))?
             .into_inner();
+        if response.content.len() > max_bytes {
+            return Err(ArtifactError::ResourceExhausted("stored artifact"));
+        }
         verify(*digest, &response.content)?;
         tracing::debug!(%digest, size = response.content.len(), "Remote blob download completed");
         Ok(response.content.into())
@@ -167,17 +208,30 @@ impl ArtifactRepository for RemoteRepository {
     }
 
     async fn get_manifest(&self, digest: &Digest) -> Result<ArtifactManifest, ArtifactError> {
+        self.get_manifest_bounded(digest, self.limits).await
+    }
+
+    async fn get_manifest_bounded(
+        &self,
+        digest: &Digest,
+        limits: ArtifactReadLimits,
+    ) -> Result<ArtifactManifest, ArtifactError> {
         tracing::debug!(%digest, "Requesting remote manifest");
         let response = self
             .client()?
+            .max_decoding_message_size(limits.manifest_bytes.saturating_add(16))
             .get_manifest(GetManifestRequest {
                 digest: digest.to_string(),
             })
             .await
             .map_err(|error| read_error(error, *digest))?
             .into_inner();
+        if response.content.len() > limits.manifest_bytes {
+            return Err(ArtifactError::ResourceExhausted("manifest"));
+        }
         verify(*digest, &response.content)?;
-        let manifest = serde_yaml::from_slice(&response.content)?;
+        let manifest: ArtifactManifest = serde_yaml::from_slice(&response.content)?;
+        manifest.validate()?;
         tracing::debug!(%digest, "Remote manifest download completed");
         Ok(manifest)
     }

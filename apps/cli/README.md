@@ -31,8 +31,8 @@ context. SDK functions typically expect JSON.
 
 | Command | Purpose |
 | --- | --- |
-| `import <PATH>` | Compress and store a WASM artifact locally; print its manifest digest |
-| `invoke <DIGEST> <PAYLOAD> [--remote <URL>]` | Execute locally, retrieving missing artifacts from an optional remote |
+| `import <PATH> [--manifest-template <YAML>]` | Compress and store a WASM artifact locally; print its manifest digest |
+| `invoke <DIGEST> <PAYLOAD> [--remote <URL>] [--resource-policy <YAML>]` | Execute locally with shared resource policy, retrieving missing artifacts from an optional remote |
 | `push <DIGEST> --remote <URL>` | Validate and atomically publish a local artifact; print the published digest |
 | `clean [--dry-run] [--yes]` | Preview or remove local cached and published artifacts |
 
@@ -41,6 +41,19 @@ Logs go to stderr; set `RUST_LOG=debug` for diagnostics. Successful `import` and
 `push` commands write only the manifest digest followed by a newline to stdout.
 Invocation output goes to stdout, preserving exact response bytes when piped or
 redirected. Function-level problems are reported as command errors.
+
+## Resource declarations and operator policy
+
+`import --manifest-template artifact.yaml` accepts optional human-authored
+`resources` declarations. Import derives the complete schema/runtime/blob
+descriptor, leaves the input template unchanged, and stores the artifact locally.
+Changing a declaration and reimporting creates a different immutable identity;
+`push` remains explicit. Import without a template remains supported.
+
+`invoke --resource-policy worker-policy.yaml` configures the same default limits
+and hard ceilings as the daemon, not declarations in the artifact. See the
+[resource-policy guide](../../docs/resource-policy.md) for all YAML field names,
+units, defaults, phase allowances, public failures and isolation limitations.
 
 ## Publishing and remote caching
 

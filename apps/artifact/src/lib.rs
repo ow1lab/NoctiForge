@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use artifact_core::{
-    ArtifactError, ArtifactPublication, ArtifactRepository, Digest, manifest::ArtifactManifest,
+    ArtifactError, ArtifactPublication, ArtifactReadLimits, ArtifactRepository, Digest,
+    manifest::ArtifactManifest,
 };
 use tonic::{Request, Response, Status};
 
@@ -24,11 +25,31 @@ pub mod artifact {
 
 pub struct Artifact {
     repository: Arc<dyn ArtifactRepository>,
+    limits: ArtifactReadLimits,
 }
 
 impl Artifact {
     pub fn new(repository: Arc<dyn ArtifactRepository>) -> Self {
-        Self { repository }
+        Self {
+            repository,
+            limits: ArtifactReadLimits::default(),
+        }
+    }
+
+    pub fn with_limits(
+        repository: Arc<dyn ArtifactRepository>,
+        limits: ArtifactReadLimits,
+    ) -> Self {
+        Self { repository, limits }
+    }
+
+    /// Unary publication includes both byte fields and their protobuf overhead.
+    #[must_use]
+    pub const fn transport_message_bytes(limits: ArtifactReadLimits) -> usize {
+        limits
+            .manifest_bytes
+            .saturating_add(limits.blob_bytes)
+            .saturating_add(128)
     }
 }
 
@@ -40,6 +61,14 @@ impl ArtifactService for Artifact {
         request: Request<PublishRequest>,
     ) -> Result<Response<PublishResponse>, Status> {
         let request = request.into_inner();
+        if request.manifest.len() > self.limits.manifest_bytes {
+            return Err(Status::resource_exhausted("manifest size limit exceeded"));
+        }
+        if request.blob.len() > self.limits.blob_bytes {
+            return Err(Status::resource_exhausted(
+                "stored artifact size limit exceeded",
+            ));
+        }
         let expected = request
             .expected_digest
             .parse()
@@ -81,11 +110,14 @@ impl ArtifactService for Artifact {
         tracing::debug!(%digest, "Looking up requested blob");
         let content = self
             .repository
-            .get_blob(&digest)
+            .get_blob_bounded(&digest, self.limits.blob_bytes)
             .await
             .map_err(|err| match err {
-                ArtifactError::NotFound(_) => Status::not_found(err.to_string()),
-                _ => Status::internal(err.to_string()),
+                ArtifactError::NotFound(_) => Status::not_found("Artifact not found"),
+                ArtifactError::ResourceExhausted(_) => {
+                    Status::resource_exhausted("stored artifact size limit exceeded")
+                }
+                _ => Status::internal("Artifact read failed"),
             })?;
 
         tracing::info!(%digest, size = content.len(), "Artifact server serving blob");
@@ -108,11 +140,17 @@ impl ArtifactService for Artifact {
         tracing::debug!(%digest, "Looking up requested manifest");
         let manifest = self
             .repository
-            .get_manifest(&digest)
+            .get_manifest_bounded(&digest, self.limits)
             .await
             .map_err(|err| match err {
-                ArtifactError::NotFound(_) => Status::not_found(err.to_string()),
-                _ => Status::internal(err.to_string()),
+                ArtifactError::NotFound(_) => Status::not_found("Artifact not found"),
+                ArtifactError::ResourceExhausted(_) => {
+                    Status::resource_exhausted("manifest size limit exceeded")
+                }
+                ArtifactError::InvalidResources(_) | ArtifactError::Yaml(_) => {
+                    Status::invalid_argument("Invalid artifact manifest")
+                }
+                _ => Status::internal("Artifact read failed"),
             })?;
         let content = serde_yaml::to_string(&manifest)
             .map_err(|err| Status::internal(err.to_string()))?
@@ -142,6 +180,7 @@ mod tests {
                 media_type: "application/wasm".into(),
             },
             runtime: RuntimeSpec::Wasm,
+            resources: None,
         }
     }
 
@@ -194,6 +233,12 @@ mod tests {
             manifest.schema_version = schema_version;
             invalid.push(request(&manifest, blob));
         }
+        let mut invalid_resources = manifest(blob);
+        invalid_resources.resources = Some(artifact_core::ArtifactResources {
+            handler_fuel: Some(0),
+            ..Default::default()
+        });
+        invalid.push(request(&invalid_resources, blob));
         let mut wrong_blob_digest = manifest(blob);
         wrong_blob_digest.main.digest = Digest::new(b"different blob");
         invalid.push(request(&wrong_blob_digest, blob));

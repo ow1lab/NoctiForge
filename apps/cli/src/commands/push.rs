@@ -55,6 +55,7 @@ mod tests {
                 media_type: "application/wasm+zstd".into(),
             },
             runtime: RuntimeSpec::Wasm,
+            resources: None,
         };
         ArtifactPublication::new(manifest.digest().unwrap(), manifest, blob).unwrap()
     }
@@ -104,6 +105,7 @@ mod tests {
                         media_type: "application/wasm+zstd".into(),
                     },
                     runtime: RuntimeSpec::Wasm,
+                    resources: None,
                 })
                 .await
                 .unwrap();
@@ -147,6 +149,7 @@ mod tests {
                     media_type: "application/wasm+zstd".into(),
                 },
                 runtime: RuntimeSpec::Wasm,
+                resources: None,
             })
             .await
             .unwrap();

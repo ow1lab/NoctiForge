@@ -48,6 +48,7 @@ async fn import_fixture(
             media_type: "application/wasm+zstd".into(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: None,
     };
     let publication = ArtifactPublication::new(manifest.digest()?, manifest, compressed.into())?;
     let digest = local.publish(publication).await?;
@@ -264,6 +265,7 @@ fn publication_fixture() -> ArtifactPublication {
             media_type: "application/wasm".into(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: None,
     };
     ArtifactPublication::new(manifest.digest().unwrap(), manifest, blob.as_slice().into()).unwrap()
 }

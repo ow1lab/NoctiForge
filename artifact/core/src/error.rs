@@ -4,6 +4,21 @@ use crate::Digest;
 
 #[derive(Debug, Error)]
 pub enum ArtifactError {
+    #[error("Artifact resource limit exceeded: {0}")]
+    ResourceExhausted(&'static str),
+
+    #[error("Invalid artifact resource declaration: {0}")]
+    InvalidResources(&'static str),
+
+    #[error("Malformed artifact manifest")]
+    MalformedManifest,
+
+    #[error("Artifact download timed out")]
+    Timeout,
+
+    #[error("Artifact repository temporarily unavailable: {0}")]
+    Unavailable(String),
+
     #[error("Invalid digest: {0}")]
     InvalidDigest(String),
 

@@ -367,6 +367,8 @@ dependencies = [
  "runtime-core",
  "runtime-wasm",
  "rusqlite",
+ "serde",
+ "serde_yaml",
  "tempfile",
  "tokio",
  "tracing",
@@ -1565,6 +1567,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "wat",
@@ -1992,6 +1995,7 @@ dependencies = [
  "noctiforge-protocol",
  "serde",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -2006,6 +2010,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "wasmparser 0.261.0",
  "wasmtime",
  "wasmtime-wasi",
  "wat",
@@ -3512,12 +3517,19 @@ version = "0.1.0"
 dependencies = [
  "artifact-core",
  "async-trait",
+ "bytes",
  "color-eyre",
+ "filesystem",
  "noctiforge-protocol",
+ "prost",
  "runtime-core",
+ "runtime-wasm",
+ "serde_yaml",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "wat",
  "zstd 0.14.5",
 ]
 
