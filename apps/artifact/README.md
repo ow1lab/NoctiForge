@@ -112,12 +112,19 @@ when a publication fails. This durability depends on a local filesystem that
 honors SQLite locking and file/directory synchronization; do not assume the same
 guarantees on arbitrary network filesystems.
 
-The repository continues to read the legacy `blob/` and `manifest/` layout;
-existing files do not require migration. New atomic publication data uses the
-SQLite store, while independent local cache APIs can still populate the legacy
-layout. Keep the whole storage directory, including SQLite recovery files,
-together when maintaining or backing it up. Do not edit or remove database or
-journal files while the service is running.
+SQLite is the only artifact storage representation in MVP 0.1.0, including for
+independent local cache APIs. Old loose-file `blob/` and `manifest/` entries are
+ignored, with no migration, importer, or read fallback. Normal operations leave
+those files untouched; artifacts available only there must be re-created or
+fetched from a remote. Existing SQLite publications remain usable.
+
+Content reads verify digest integrity. Corruption is an error, not a miss, and is
+not automatically repaired. Identical write retries succeed; corrupt or
+conflicting stored entries are rejected without overwriting them.
+
+Keep the whole storage directory, including SQLite recovery files, together when
+maintaining or backing it up. Do not edit or remove database or journal files
+while the service is running.
 
 ## Development
 
