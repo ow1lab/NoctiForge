@@ -778,6 +778,9 @@ mod tests {
             source.replacen("(module", "(module (func (param (ref null $f)))", 1),
             source.replacen("(module", "(module (func (param (ref func)))", 1),
             source.replace("(local $i i32)", "(local $i i32) ref.null $f drop"),
+            source.replacen("(module", "(module (global funcref (ref.null $f))", 1),
+            source.replacen("(module", "(module (table 1 funcref (ref.null $f))", 1),
+            source.replacen("(module", "(module (elem declare funcref (ref.null $f))", 1),
         ] {
             assert!(matches!(
                 start(&source).await,

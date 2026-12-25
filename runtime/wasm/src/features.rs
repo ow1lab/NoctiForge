@@ -91,6 +91,41 @@ const fn unsupported_operator(operator: &Operator<'_>) -> Option<&'static str> {
     wasmparser::for_each_operator!(classify)
 }
 
+fn operators(mut reader: wasmparser::OperatorsReader<'_>) -> Result<(), RuntimeError> {
+    while !reader.eof() {
+        let operator = reader.read().map_err(parse_error)?;
+        if let Some(feature) = unsupported_operator(&operator) {
+            return Err(RuntimeError::UnsupportedFeature(feature));
+        }
+        // Older opcodes can carry newer typed/nullability immediates, including
+        // in initializer expressions that are outside function bodies.
+        match operator {
+            Operator::RefNull { hty } => {
+                if let Some(reference) = wasmparser::RefType::new(true, hty) {
+                    value_type(ValType::Ref(reference))?;
+                }
+            }
+            Operator::TypedSelectMulti { tys } => {
+                for ty in tys {
+                    value_type(ty)?;
+                }
+            }
+            Operator::TypedSelect { ty }
+            | Operator::Block {
+                blockty: BlockType::Type(ty),
+            }
+            | Operator::Loop {
+                blockty: BlockType::Type(ty),
+            }
+            | Operator::If {
+                blockty: BlockType::Type(ty),
+            } => value_type(ty)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Identify unsupported features structurally, never by interpreting diagnostics.
 /// Wasmtime still validates the entire module under the restricted configuration.
 pub fn check(artifact: &[u8]) -> Result<(), RuntimeError> {
@@ -135,50 +170,48 @@ pub fn check(artifact: &[u8]) -> Result<(), RuntimeError> {
             }
             Payload::TableSection(tables) => {
                 for entry in tables {
-                    table(entry.map_err(parse_error)?.ty)?;
+                    let entry = entry.map_err(parse_error)?;
+                    table(entry.ty)?;
+                    if let wasmparser::TableInit::Expr(expression) = entry.init {
+                        operators(expression.get_operators_reader())?;
+                    }
                 }
             }
             Payload::GlobalSection(globals) => {
                 for entry in globals {
-                    global(entry.map_err(parse_error)?.ty)?;
+                    let entry = entry.map_err(parse_error)?;
+                    global(entry.ty)?;
+                    operators(entry.init_expr.get_operators_reader())?;
+                }
+            }
+            Payload::ElementSection(elements) => {
+                for entry in elements {
+                    let entry = entry.map_err(parse_error)?;
+                    if let wasmparser::ElementKind::Active { offset_expr, .. } = entry.kind {
+                        operators(offset_expr.get_operators_reader())?;
+                    }
+                    if let wasmparser::ElementItems::Expressions(ty, expressions) = entry.items {
+                        value_type(ValType::Ref(ty))?;
+                        for expression in expressions {
+                            operators(expression.map_err(parse_error)?.get_operators_reader())?;
+                        }
+                    }
+                }
+            }
+            Payload::DataSection(data) => {
+                for entry in data {
+                    if let wasmparser::DataKind::Active { offset_expr, .. } =
+                        entry.map_err(parse_error)?.kind
+                    {
+                        operators(offset_expr.get_operators_reader())?;
+                    }
                 }
             }
             Payload::CodeSectionEntry(body) => {
                 for local in body.get_locals_reader().map_err(parse_error)? {
                     value_type(local.map_err(parse_error)?.1)?;
                 }
-                let mut operators = body.get_operators_reader().map_err(parse_error)?;
-                while !operators.eof() {
-                    let operator = operators.read().map_err(parse_error)?;
-                    if let Some(feature) = unsupported_operator(&operator) {
-                        return Err(RuntimeError::UnsupportedFeature(feature));
-                    }
-                    // Reference-types instructions can carry newer typed/nullability
-                    // immediates even when their opcode predates function references.
-                    match operator {
-                        Operator::RefNull { hty } => {
-                            if let Some(reference) = wasmparser::RefType::new(true, hty) {
-                                value_type(ValType::Ref(reference))?;
-                            }
-                        }
-                        Operator::TypedSelectMulti { tys } => {
-                            for ty in tys {
-                                value_type(ty)?;
-                            }
-                        }
-                        Operator::TypedSelect { ty }
-                        | Operator::Block {
-                            blockty: BlockType::Type(ty),
-                        }
-                        | Operator::Loop {
-                            blockty: BlockType::Type(ty),
-                        }
-                        | Operator::If {
-                            blockty: BlockType::Type(ty),
-                        } => value_type(ty)?,
-                        _ => {}
-                    }
-                }
+                operators(body.get_operators_reader().map_err(parse_error)?)?;
             }
             _ => {}
         }
