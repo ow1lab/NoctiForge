@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use artifact_core::{ArtifactRepository, Digest, publish_artifact};
 use artifact_remote::RemoteRepository;
 use clap::Args;
@@ -12,11 +14,11 @@ pub struct PushArgs {
     pub remote: super::remote::RemoteArgs<true>,
 }
 
-pub async fn run(args: &PushArgs) -> Result<()> {
+pub async fn run(args: &PushArgs, storage_path: &Path) -> Result<()> {
     let remote = args.remote.remote.as_deref().ok_or_else(|| {
         color_eyre::eyre::eyre!("--remote or NOCTIFORGE_ARTIFACT_ENDPOINT is required for push")
     })?;
-    let source = FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?;
+    let source = FilesystemRepository::new(storage_path.to_path_buf()).await?;
     let destination = RemoteRepository::new(remote.to_owned());
     let digest = push_artifact(&source, &destination, args.digest).await?;
     println!("{digest}");

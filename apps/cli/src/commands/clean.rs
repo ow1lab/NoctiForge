@@ -1,6 +1,6 @@
 use std::{
     io::{self, BufRead, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use clap::Args;
@@ -18,14 +18,15 @@ pub struct CleanArgs {
     pub yes: bool,
 }
 
-pub async fn run(args: &CleanArgs) -> Result<()> {
+pub async fn run(args: &CleanArgs, storage_path: &Path) -> Result<()> {
     let dry_run = args.dry_run;
     let yes = args.yes;
+    let storage_path = storage_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let stdin = io::stdin();
         let stdout = io::stdout();
         clean_at(
-            PathBuf::from(super::ARTIFACT_REPOSITORY_PATH),
+            storage_path,
             dry_run,
             yes,
             &mut stdin.lock(),

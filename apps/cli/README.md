@@ -9,15 +9,19 @@ toolchain. Use `nix develop` if you use the supplied Nix development environment
 
 ## Quick start
 
-The CLI uses `/var/lib/noctiforge/cli` for local storage. The current user must
-have write access; there is currently no storage-path flag.
+The CLI defaults to `/var/lib/noctiforge/cli` for local storage. Use the global
+`--storage-path <PATH>` option to select a different repository for **all** commands
+(`import`, `push`, `invoke`, and `clean`). The option works before or after the
+subcommand, accepts relative paths, and requires write access to the selected
+repository. Omitting it preserves the default repository.
 
 Build a WASM function implementing the [runtime's SDK ABI](../../runtime/wasm/README.md),
 then import and invoke it:
 
 ```sh
-DIGEST=$(cargo run -p cli -- import ./function.wasm)
-cargo run -p cli -- invoke "$DIGEST" '{}'
+STORAGE_PATH="$PWD/local-artifacts"
+DIGEST=$(cargo run -p cli -- --storage-path "$STORAGE_PATH" import ./function.wasm)
+cargo run -p cli -- --storage-path "$STORAGE_PATH" invoke "$DIGEST" '{}'
 ```
 
 Import compresses the WASM file with Zstandard, builds a schema-version-1 WASM
@@ -66,8 +70,8 @@ cargo run -p artifact -- --storage-path ./remote-artifacts
 Publish an imported artifact and invoke it:
 
 ```sh
-cargo run -p cli -- push "$DIGEST" --remote http://127.0.0.1:50051
-cargo run -p cli -- invoke "$DIGEST" '{}' --remote http://127.0.0.1:50051
+cargo run -p cli -- --storage-path "$STORAGE_PATH" push "$DIGEST" --remote http://127.0.0.1:50051
+cargo run -p cli -- --storage-path "$STORAGE_PATH" invoke "$DIGEST" '{}' --remote http://127.0.0.1:50051
 ```
 
 Both `push` and `invoke` accept `NOCTIFORGE_ARTIFACT_ENDPOINT` instead of
@@ -101,10 +105,10 @@ Specifying a remote never moves execution to that server.
 ## Cleaning local storage
 
 ```sh
-cargo run -p cli -- clean --dry-run
-cargo run -p cli -- clean
+cargo run -p cli -- --storage-path "$STORAGE_PATH" clean --dry-run
+cargo run -p cli -- --storage-path "$STORAGE_PATH" clean
 # Skip interactive confirmation:
-cargo run -p cli -- clean --yes
+cargo run -p cli -- --storage-path "$STORAGE_PATH" clean --yes
 ```
 
 **Unpublished local imports may be permanently lost.** Cleanup removes legacy
