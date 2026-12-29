@@ -1,6 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -26,7 +26,7 @@ pub struct InvokeArgs {
     pub remote: super::remote::RemoteArgs,
 }
 
-pub async fn run(args: &InvokeArgs) -> Result {
+pub async fn run(args: &InvokeArgs, storage_path: &Path) -> Result {
     let digest = &args.digest;
     let started = std::time::Instant::now();
     tracing::info!(%digest, "Invoking artifact");
@@ -42,8 +42,7 @@ pub async fn run(args: &InvokeArgs) -> Result {
         },
     );
 
-    let filesystem =
-        Arc::new(FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?);
+    let filesystem = Arc::new(FilesystemRepository::new(storage_path.to_path_buf()).await?);
     let remote = args
         .remote
         .remote

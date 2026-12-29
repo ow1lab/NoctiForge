@@ -7,6 +7,10 @@ mod commands;
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct Cli {
+    /// Directory in which to store local artifacts.
+    #[arg(long, global = true, default_value = "/var/lib/noctiforge/cli")]
+    storage_path: std::path::PathBuf,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -34,10 +38,10 @@ async fn main() -> color_eyre::Result<()> {
         .map_err(|err| color_eyre::eyre::eyre!("Failed to initialize logging: {err}"))?;
 
     match &cli.command {
-        Commands::Import(args) => commands::import::run(args).await,
-        Commands::Invoke(args) => commands::invoke::run(args).await,
-        Commands::Push(args) => commands::push::run(args).await,
-        Commands::Clean(args) => commands::clean::run(args).await,
+        Commands::Import(args) => commands::import::run(args, &cli.storage_path).await,
+        Commands::Invoke(args) => commands::invoke::run(args, &cli.storage_path).await,
+        Commands::Push(args) => commands::push::run(args, &cli.storage_path).await,
+        Commands::Clean(args) => commands::clean::run(args, &cli.storage_path).await,
     }
 }
 
@@ -45,6 +49,15 @@ async fn main() -> color_eyre::Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn omitted_storage_path_preserves_the_default_without_opening_it() {
+        let cli = Cli::try_parse_from(["noctiforge", "clean", "--dry-run"]).unwrap();
+        assert_eq!(
+            cli.storage_path,
+            std::path::Path::new("/var/lib/noctiforge/cli")
+        );
+    }
 
     #[test]
     fn authoring_and_execution_accept_distinct_yaml_inputs() {

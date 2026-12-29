@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use artifact_core::{
     ArtifactPublication, ArtifactRepository, Digest,
@@ -33,8 +33,8 @@ where
     <ArtifactResources as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
-pub async fn run(args: &ImportArgs) -> Result {
-    let repository = FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?;
+pub async fn run(args: &ImportArgs, storage_path: &Path) -> Result {
+    let repository = FilesystemRepository::new(storage_path.to_path_buf()).await?;
     let digest = import_artifact(&args.path, args.manifest_template.as_ref(), &repository).await?;
     println!("{digest}");
     Ok(())
