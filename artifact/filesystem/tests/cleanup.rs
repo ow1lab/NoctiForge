@@ -51,6 +51,7 @@ async fn cleanup_removes_published_artifacts_only_after_dry_run() {
             media_type: "application/wasm".into(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: None,
     };
     let digest = manifest.digest().unwrap();
     assert_eq!(

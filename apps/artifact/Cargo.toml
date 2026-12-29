@@ -16,6 +16,7 @@ prost.workspace = true
 serde_yaml.workspace = true
 tonic-prost.workspace = true
 tonic = { workspace = true, features = ["transport", "codegen", "router"] }
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 tonic-prost-build.workspace = true

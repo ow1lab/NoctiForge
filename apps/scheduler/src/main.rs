@@ -34,11 +34,17 @@ async fn main() -> color_eyre::Result<()> {
     tracing::info!(address = %listener.local_addr()?, "Scheduler server listening");
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tonic::transport::Server::builder()
-        .add_service(SchedulerServiceServer::new(service::Service {
-            registry: Arc::clone(&registry),
-            heartbeat_timeout: timeout,
-            invocation_timeout: Duration::from_secs(config.invocation_timeout_seconds),
-        }))
+        .add_service(
+            SchedulerServiceServer::new(service::Service {
+                registry: Arc::clone(&registry),
+                heartbeat_timeout: timeout,
+                invocation_timeout: Duration::from_secs(config.invocation_timeout_seconds),
+            })
+            // Worker policy is authoritative; heterogeneous Workers may have
+            // operator-configured envelope limits above tonic's 4 MiB default.
+            .max_decoding_message_size(usize::MAX)
+            .max_encoding_message_size(usize::MAX),
+        )
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
             let _ = stopped.await;
         });

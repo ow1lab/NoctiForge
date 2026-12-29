@@ -2,27 +2,60 @@ use std::path::PathBuf;
 
 use artifact_core::{
     ArtifactPublication, ArtifactRepository, Digest,
-    manifest::{ArtifactManifest, RuntimeSpec},
+    manifest::{ArtifactManifest, ArtifactResources, RuntimeSpec},
 };
 use bytes::Bytes;
 use clap::Args;
-use color_eyre::eyre::{Ok, Result};
+use color_eyre::eyre::{Ok, Result, eyre};
 use filesystem::FilesystemRepository;
 use tokio::{fs, task};
 
 #[derive(Debug, Args)]
 pub struct ImportArgs {
     pub path: PathBuf,
+    /// YAML authoring template. Generated descriptor fields are replaced.
+    #[arg(long)]
+    pub manifest_template: Option<PathBuf>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct ManifestTemplate {
+    #[serde(default, deserialize_with = "declared_resources")]
+    resources: Option<ArtifactResources>,
+}
+
+fn declared_resources<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<ArtifactResources>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <ArtifactResources as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 pub async fn run(args: &ImportArgs) -> Result {
     let repository = FilesystemRepository::new(super::ARTIFACT_REPOSITORY_PATH.into()).await?;
-    let digest = import_artifact(&args.path, &repository).await?;
+    let digest = import_artifact(&args.path, args.manifest_template.as_ref(), &repository).await?;
     println!("{digest}");
     Ok(())
 }
 
-async fn import_artifact(path: &PathBuf, repository: &dyn ArtifactRepository) -> Result<Digest> {
+async fn import_artifact(
+    path: &PathBuf,
+    template: Option<&PathBuf>,
+    repository: &dyn ArtifactRepository,
+) -> Result<Digest> {
+    let template: ManifestTemplate = if let Some(template) = template {
+        serde_yaml::from_slice(&fs::read(template).await?)
+            .map_err(|_| eyre!("INVALID_ARGUMENT: malformed manifest template"))?
+    } else {
+        ManifestTemplate::default()
+    };
+    if let Some(resources) = &template.resources {
+        resources
+            .validate()
+            .map_err(|_| eyre!("INVALID_ARGUMENT: malformed artifact resource declaration"))?;
+    }
     let started = std::time::Instant::now();
     tracing::info!(path = %path.display(), "Importing artifact");
     let content = compress_file(path).await?;
@@ -36,6 +69,7 @@ async fn import_artifact(path: &PathBuf, repository: &dyn ArtifactRepository) ->
             media_type: "application/wasm+zstd".to_string(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: template.resources,
     };
     let publication = ArtifactPublication::new(manifest.digest()?, manifest, content)?;
     let digest = repository.publish(publication).await?;
@@ -69,6 +103,71 @@ mod tests {
     use artifact_core::ArtifactError;
 
     #[tokio::test]
+    async fn template_import_preserves_input_and_changes_artifact_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("function.wasm");
+        let template = directory.path().join("artifact.yaml");
+        fs::write(&path, b"\0asm\x01\0\0\0").await.unwrap();
+        let source = "resources:\n  memory_bytes: 131072\n  handler_fuel: 1000\n";
+        fs::write(&template, source).await.unwrap();
+        let repository = RecordingRepository::default();
+        let plain = import_artifact(&path, None, &repository).await.unwrap();
+        let declared = import_artifact(&path, Some(&template), &repository)
+            .await
+            .unwrap();
+        assert_ne!(plain, declared);
+        assert_eq!(fs::read_to_string(&template).await.unwrap(), source);
+        {
+            let publications = repository.publications.lock().unwrap();
+            let manifest = publications.last().unwrap().manifest();
+            assert_eq!(manifest.schema_version, 1);
+            assert_eq!(
+                manifest.main.digest,
+                Digest::new(publications.last().unwrap().blob())
+            );
+            let resources = manifest.resources.as_ref().unwrap();
+            assert_eq!(resources.memory_bytes, Some(131_072));
+            assert_eq!(resources.handler_fuel, Some(1000));
+            assert_eq!(resources.handler_timeout_ms, None);
+        }
+        fs::write(&template, "resources:\n  handler_fuel: 2000\n")
+            .await
+            .unwrap();
+        assert_ne!(
+            declared,
+            import_artifact(&path, Some(&template), &repository)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_template_is_rejected_without_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("function.wasm");
+        let template = directory.path().join("artifact.yaml");
+        fs::write(&path, b"\0asm\x01\0\0\0").await.unwrap();
+        for source in [
+            "resources:\n  handler_fuel: 0\n",
+            "resources:\n  memory_bytes: -1\n",
+            "resources:\n  handler_fuel: 18446744073709551616\n",
+            "resources:\n  handler_fuel: nope\n",
+            "resources: null\n",
+            "resources:\n  handler_fuel: null\n",
+        ] {
+            fs::write(&template, source).await.unwrap();
+            let repository = RecordingRepository::default();
+            assert!(
+                import_artifact(&path, Some(&template), &repository)
+                    .await
+                    .is_err(),
+                "{source}"
+            );
+            assert!(repository.publications.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn import_publishes_one_complete_compressed_wasm_artifact() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("function.wasm");
@@ -76,7 +175,7 @@ mod tests {
         fs::write(&path, wasm).await.unwrap();
         let repository = RecordingRepository::default();
 
-        let digest = import_artifact(&path, &repository).await.unwrap();
+        let digest = import_artifact(&path, None, &repository).await.unwrap();
 
         let publications = repository.publications.lock().unwrap();
         assert_eq!(publications.len(), 1);
@@ -103,7 +202,7 @@ mod tests {
         let root = directory.path().join("artifacts");
         let repository = FilesystemRepository::new(root.clone()).await.unwrap();
 
-        let digest = import_artifact(&path, &repository).await.unwrap();
+        let digest = import_artifact(&path, None, &repository).await.unwrap();
         drop(repository);
 
         let reopened = FilesystemRepository::new(root).await.unwrap();
@@ -116,7 +215,10 @@ mod tests {
         assert_eq!(Digest::new(&blob), manifest.main.digest);
         assert_eq!(u64::try_from(blob.len()).unwrap(), manifest.main.size);
         assert_eq!(zstd::stream::decode_all(blob.as_ref()).unwrap(), wasm);
-        assert_eq!(import_artifact(&path, &reopened).await.unwrap(), digest);
+        assert_eq!(
+            import_artifact(&path, None, &reopened).await.unwrap(),
+            digest
+        );
     }
 
     #[tokio::test]
@@ -125,7 +227,7 @@ mod tests {
         let repository = RecordingRepository::default();
 
         assert!(
-            import_artifact(&directory.path().join("missing.wasm"), &repository)
+            import_artifact(&directory.path().join("missing.wasm"), None, &repository)
                 .await
                 .is_err()
         );
@@ -140,7 +242,7 @@ mod tests {
         fs::write(&path, b"\0asm\x01\0\0\0").await.unwrap();
         let repository = RecordingRepository::with_unknown_outcome();
 
-        let error = import_artifact(&path, &repository).await.unwrap_err();
+        let error = import_artifact(&path, None, &repository).await.unwrap_err();
 
         let publications = repository.publications.lock().unwrap();
         assert_eq!(publications.len(), 1);

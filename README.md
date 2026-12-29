@@ -31,11 +31,23 @@ Both `invoke` and `push` accept `NOCTIFORGE_ARTIFACT_ENDPOINT` instead of
 local development, for example `http://127.0.0.1:50051`. HTTPS uses native
 certificate roots and verifies the server certificate.
 
+## Shared execution resource policy
+
+Local CLI, direct Worker, and scheduler-forwarded invocations share bounded
+artifact preparation, guest memory/table limits, independent phase time/fuel
+allowances, and complete request/response caps. Artifact authors can supply
+optional declarations with `import --manifest-template artifact.yaml`; operators
+configure defaults and hard ceilings with `--resource-policy worker-policy.yaml`
+on CLI invocation or Worker startup. See [resource policy](docs/resource-policy.md)
+for exact YAML fields, defaults, failure mappings, validation commands, and
+in-process isolation limitations.
+
 ## Atomic artifact publication
 
 Local `import` and remote `push` publish a manifest and its referenced blob
 all-or-nothing. The manifest's existing `schema_version` controls acceptance;
-currently version 1 is supported. Digests and the manifest format are unchanged.
+currently version 1 is supported. Optional resource declarations participate in
+the manifest digest; omitting them preserves the established representation.
 The artifact protobuf namespace remains `v0`, but uploads now use a single
 `Publish` operation: upgrade the CLI and artifact server together. The old
 separate remote upload operations are no longer available.

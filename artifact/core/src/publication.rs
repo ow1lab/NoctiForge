@@ -26,6 +26,7 @@ impl ArtifactPublication {
         manifest: ArtifactManifest,
         blob: Bytes,
     ) -> Result<Self, ArtifactError> {
+        manifest.validate()?;
         if manifest.schema_version != 1 {
             return Err(ArtifactError::UnsupportedSchemaVersion(
                 manifest.schema_version,

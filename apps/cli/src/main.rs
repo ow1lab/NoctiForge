@@ -47,6 +47,42 @@ mod tests {
     use clap::CommandFactory;
 
     #[test]
+    fn authoring_and_execution_accept_distinct_yaml_inputs() {
+        let cli = Cli::try_parse_from([
+            "noctiforge",
+            "import",
+            "function.wasm",
+            "--manifest-template",
+            "artifact.yaml",
+        ])
+        .unwrap();
+        let Commands::Import(args) = cli.command else {
+            panic!("expected import")
+        };
+        assert_eq!(
+            args.manifest_template.as_deref(),
+            Some(std::path::Path::new("artifact.yaml"))
+        );
+        let digest = artifact_core::Digest::new(b"manifest").to_string();
+        let cli = Cli::try_parse_from([
+            "noctiforge",
+            "invoke",
+            &digest,
+            "{}",
+            "--resource-policy",
+            "worker.yaml",
+        ])
+        .unwrap();
+        let Commands::Invoke(args) = cli.command else {
+            panic!("expected invoke")
+        };
+        assert_eq!(
+            args.resource_policy.as_deref(),
+            Some(std::path::Path::new("worker.yaml"))
+        );
+    }
+
+    #[test]
     fn invoke_accepts_optional_remote() {
         let digest = artifact_core::Digest::new(b"manifest").to_string();
         let cli = Cli::try_parse_from(["noctiforge", "invoke", &digest, "{}"]).unwrap();

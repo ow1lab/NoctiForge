@@ -13,6 +13,7 @@ fn manifest() -> ArtifactManifest {
             media_type: "application/wasm".into(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: None,
     }
 }
 

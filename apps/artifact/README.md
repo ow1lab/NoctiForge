@@ -19,6 +19,8 @@ cargo run -p artifact -- \
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:50051` | gRPC socket address |
 | `--storage-path` | `/var/lib/noctiforge/artifact` | Filesystem repository for blobs and manifests |
+| `--manifest-bytes` | `65536` (64 KiB) | Maximum actual serialized manifest length in bytes |
+| `--blob-bytes` | `16777216` (16 MiB) | Maximum actual stored blob length in bytes, compressed or raw |
 
 The storage directory must be writable by the server process. Use a persistent
 location to retain artifacts across restarts. Set `RUST_LOG=debug` for diagnostic
@@ -86,11 +88,26 @@ remote adapter treats only server-confirmed `INVALID_ARGUMENT` or
 `FAILED_PRECONDITION` rejections as definite failures after dispatch. It never
 attempts a delete or rollback against an unconfirmed remote publication.
 
-Requests use unary gRPC messages, not streaming. The complete manifest and blob
-are buffered in memory; Tonic's default message-size limits apply (including
-the default 4 MiB decoding limit), so oversized artifacts need a different
-transfer design or explicitly configured limits. There is no authentication,
-authorization, quota enforcement, or public-network hardening in this service.
+Requests use bounded unary gRPC messages, not streaming. The server configures
+transport decoding/encoding bounds for the combined manifest and blob caps plus
+128 bytes of Protobuf envelope overhead; the blob cap alone is not the encoded
+message cap. Publication checks each actual byte-field length before parsing or
+storing. Reads check SQLite-owned borrowed content lengths before copying into
+application-owned buffers. Exact-limit objects are accepted; excess objects
+return `RESOURCE_EXHAUSTED`. These bounds do not impose an aggregate process RSS
+limit or remove SQLite/runtime metadata and transport-buffer overhead.
+
+Worker consumers apply their own bounded-read policy, including when reading
+local/offline caches; these service limits are independent, not a substitute for
+Worker execution protection. Remote reads bound decoded gRPC messages before
+parsing and digest verification. Bounded resolver reads fetch manifest and blob
+independently, then cache the verified manifest only after its blob is cached.
+The canonical manifest may include optional `resources` declarations, validated
+at publication without changing schema version 1; Worker-specific ceiling
+compatibility is checked by the Worker, not by this storage service.
+
+There is no authentication, authorization, aggregate quota enforcement, or
+public-network hardening in this service.
 
 With `grpcurl` installed, retrieve a published manifest using the checked-in
 schema (Protobuf JSON encodes the response's content bytes as base64):

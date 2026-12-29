@@ -12,7 +12,11 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{config::PoolConfig, registry::RuntimeRegistry};
+use crate::{
+    config::PoolConfig,
+    policy::{Admission, WorkerPolicy},
+    registry::RuntimeRegistry,
+};
 
 use instance::IdleInstance;
 pub use key::PoolKey;
@@ -22,6 +26,8 @@ pub struct InstancePool {
     config: PoolConfig,
     semaphore: Arc<Semaphore>,
     idle: Mutex<HashMap<PoolKey, Vec<IdleInstance>>>,
+    startup: Arc<Semaphore>,
+    admission_timeout: std::time::Duration,
 }
 
 impl InstancePool {
@@ -37,7 +43,17 @@ impl InstancePool {
             semaphore: Arc::new(Semaphore::new(config.concurrency)),
             config,
             idle: Mutex::new(HashMap::new()),
+            startup: Arc::new(Semaphore::new(2)),
+            admission_timeout: std::time::Duration::from_secs(10),
         }
+    }
+
+    pub(crate) fn configure_resources(&mut self, policy: &WorkerPolicy) {
+        // A pool may have been used directly before being handed to a Worker.
+        // Its idle stores were not resolved under this immutable Worker policy.
+        self.idle.get_mut().clear();
+        self.startup = Arc::new(Semaphore::new(policy.startup_concurrency));
+        self.admission_timeout = policy.admission_timeout;
     }
 
     /// Capacity currently available in the execution semaphore.
@@ -56,40 +72,80 @@ impl InstancePool {
         config: RuntimeConfig,
         payload: InvokeRequest,
     ) -> Result<InvokeResponse, RuntimeError> {
-        tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Waiting for invocation capacity");
-        let permit = Arc::clone(&self.semaphore)
-            .acquire_owned()
+        let mut admission = Admission::new(self.admission_timeout);
+        self.invoke_admitted(key, config, payload, &mut admission)
             .await
-            .map_err(|e| RuntimeError::Execution(e.to_string()))?;
+    }
 
-        let mut guard = InvocationInstance(Some(self.acquire(&key, config).await?), Some(permit));
+    pub(crate) async fn invoke_admitted(
+        &self,
+        key: PoolKey,
+        config: RuntimeConfig,
+        payload: InvokeRequest,
+        admission: &mut Admission,
+    ) -> Result<InvokeResponse, RuntimeError> {
+        let permit = Arc::new(admission.acquire(&self.semaphore).await?);
+        let idle = self.idle.lock().await.get_mut(&key).and_then(Vec::pop);
+        let mut guard = if let Some(idle) = idle {
+            InvocationInstance(Some(idle.instance), Some(permit))
+        } else {
+            let startup = admission.acquire(&self.startup).await?;
+            let runtime = self
+                .registry
+                .get(key.runtime)
+                .ok_or(RuntimeError::Unsupported(key.runtime))?;
+            let budget = config.limits.startup_timeout;
+            let (mut send, receive) = tokio::sync::oneshot::channel();
+            let retained_execution = Arc::clone(&permit);
+            // A timed-out/cancelled waiter never aborts blocking compilation.
+            // The owned task keeps both permits until the runtime really ends.
+            tokio::spawn(async move {
+                let _startup = startup;
+                let (cancel, cancelled) = tokio::sync::watch::channel(false);
+                let startup = runtime.start_cancellable(config, cancelled);
+                tokio::pin!(startup);
+                let result = tokio::select! {
+                    result = &mut startup => result,
+                    () = send.closed() => {
+                        cancel.send_replace(true);
+                        // Cancellation interrupts guest startup but compilation
+                        // still owns its permits until the blocking job returns.
+                        startup.await
+                    }
+                }
+                .map(|instance| {
+                    InvocationInstance(Some(instance), Some(Arc::clone(&retained_execution)))
+                });
+                // The transfer itself carries ownership. If the receiver drops
+                // after send succeeds, its unconsumed guard still runs cleanup.
+                let _ = send.send(result);
+            });
+            tokio::time::timeout(budget, receive)
+                .await
+                .map_err(|_| RuntimeError::Timeout("startup"))?
+                .map_err(|error| RuntimeError::Start(error.to_string()))??
+        };
         let result = if let Some(instance) = guard.0.as_mut() {
             instance.invoke(payload).await
         } else {
             return Err(RuntimeError::Execution("Missing runtime instance".into()));
         };
-        let Some(instance) = guard.0.take() else {
-            return Err(RuntimeError::Execution("Missing runtime instance".into()));
-        };
-
-        let result = match result {
-            Ok(result) => {
-                if let Err(error) = self.release(key, instance).await {
-                    tracing::warn!(%error, "Failed to release instance");
-                }
-
-                Ok(result)
+        if result.is_ok() {
+            // Keep the guard armed while waiting for idle storage. Cancellation
+            // here still owns and stops the instance rather than dropping it.
+            let mut idle = self.idle.lock().await;
+            let count: usize = idle.values().map(Vec::len).sum();
+            if !self.semaphore.is_closed()
+                && count < self.config.max_idle_instances
+                && let Some(instance) = guard.0.take()
+            {
+                idle.entry(key).or_default().push(IdleInstance {
+                    instance,
+                    last_used: Instant::now(),
+                });
             }
-            Err(error) => {
-                tracing::warn!(artifact = %key.artifact, runtime = ?key.runtime, "Invocation failed; discarding runtime instance");
-                if let Err(stop_error) = instance.stop().await {
-                    tracing::warn!(%stop_error, "Failed to stop instance");
-                }
-
-                Err(error)
-            }
-        };
-        // Retain capacity through instance release/stop, not just guest execution.
+        }
+        guard.stop().await;
         drop(guard);
         result
     }
@@ -109,66 +165,38 @@ impl InstancePool {
         self.semaphore.close();
         drop(permits);
         let idle = std::mem::take(&mut *self.idle.lock().await);
-        for instance in idle.into_values().flatten() {
-            if let Err(error) = instance.instance.stop().await {
-                tracing::warn!(%error, "Failed to stop runtime instance during shutdown");
+        let task = tokio::spawn(async move {
+            for instance in idle.into_values().flatten() {
+                if let Err(error) = instance.instance.stop().await {
+                    tracing::warn!(%error, "Failed to stop runtime instance during shutdown");
+                }
             }
-        }
-    }
-
-    async fn acquire(
-        &self,
-        key: &PoolKey,
-        config: RuntimeConfig,
-    ) -> Result<Box<dyn Instance>, RuntimeError> {
-        let mut idle = self.idle.lock().await;
-
-        if let Some(instances) = idle.get_mut(key)
-            && let Some(instance) = instances.pop()
-        {
-            tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Reusing idle runtime instance");
-            return Ok(instance.instance);
-        }
-        drop(idle);
-
-        let runtime = self
-            .registry
-            .get(key.runtime)
-            .ok_or(RuntimeError::Unsupported(key.runtime))?;
-
-        let started = std::time::Instant::now();
-        tracing::info!(artifact = %key.artifact, runtime = ?key.runtime, "Starting runtime instance");
-        let instance = runtime.start(config).await?;
-        tracing::info!(artifact = %key.artifact, runtime = ?key.runtime, elapsed_ms = started.elapsed().as_millis(), "Runtime instance ready");
-        Ok(instance)
-    }
-
-    async fn release(&self, key: PoolKey, instance: Box<dyn Instance>) -> Result<(), RuntimeError> {
-        let mut idle = self.idle.lock().await;
-
-        let count: usize = idle.values().map(Vec::len).sum();
-
-        if !self.semaphore.is_closed() && count < self.config.max_idle_instances {
-            tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Returning runtime instance to idle pool");
-            idle.entry(key).or_default().push(IdleInstance {
-                instance,
-                last_used: Instant::now(),
-            });
-
-            return Ok(());
-        }
-
-        drop(idle);
-        tracing::debug!(artifact = %key.artifact, runtime = ?key.runtime, "Idle pool full; stopping runtime instance");
-        instance.stop().await
+        });
+        let _ = task.await;
     }
 }
 
 // Cancellation drops the invocation future, but still stops the checked-out instance.
 struct InvocationInstance(
     Option<Box<dyn Instance>>,
-    Option<tokio::sync::OwnedSemaphorePermit>,
+    Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
 );
+
+impl InvocationInstance {
+    async fn stop(&mut self) {
+        if let Some(instance) = self.0.take() {
+            let permit = self.1.take();
+            // Cleanup is owned even if its waiter is cancelled during stop.
+            let task = tokio::spawn(async move {
+                let _permit = permit;
+                if let Err(error) = instance.stop().await {
+                    tracing::warn!(%error, "Failed to stop runtime instance");
+                }
+            });
+            let _ = task.await;
+        }
+    }
+}
 
 impl Drop for InvocationInstance {
     fn drop(&mut self) {
@@ -224,6 +252,7 @@ mod tests {
 
     struct TestInstance {
         output: Vec<u8>,
+        stops: Arc<AtomicUsize>,
     }
 
     #[async_trait]
@@ -236,29 +265,7 @@ mod tests {
         }
 
         async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-    }
-
-    struct StoppableInstance {
-        stops: Arc<AtomicUsize>,
-        fail: bool,
-    }
-
-    #[async_trait]
-    impl Instance for StoppableInstance {
-        async fn invoke(
-            &mut self,
-            _payload: InvokeRequest,
-        ) -> Result<InvokeResponse, RuntimeError> {
-            Ok(output(Vec::new()))
-        }
-
-        async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
             self.stops.fetch_add(1, Ordering::SeqCst);
-            if self.fail {
-                return Err(RuntimeError::Stop("test stop failure".to_owned()));
-            }
             Ok(())
         }
     }
@@ -316,6 +323,7 @@ mod tests {
 
     struct TestRuntime {
         starts: Arc<AtomicUsize>,
+        stops: Arc<AtomicUsize>,
         configs: Arc<Mutex<Vec<Vec<u8>>>>,
         fail: bool,
     }
@@ -330,6 +338,7 @@ mod tests {
             }
             Ok(Box::new(TestInstance {
                 output: config.artifact.to_vec(),
+                stops: Arc::clone(&self.stops),
             }))
         }
     }
@@ -347,35 +356,47 @@ mod tests {
             config: PoolConfig::default(),
             semaphore: Arc::new(Semaphore::new(1)),
             idle: Mutex::new(HashMap::new()),
+            startup: Arc::new(Semaphore::new(2)),
+            admission_timeout: std::time::Duration::from_secs(10),
         }
     }
 
-    type TestRegistry = (RuntimeRegistry, Arc<AtomicUsize>, Arc<Mutex<Vec<Vec<u8>>>>);
+    type TestRegistry = (
+        RuntimeRegistry,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<Vec<u8>>>>,
+    );
 
     fn registry(fail: bool) -> TestRegistry {
         let starts = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
         let configs = Arc::new(Mutex::new(Vec::new()));
         let mut registry = RuntimeRegistry::default();
         registry.register(
             RuntimeKind::Wasm,
             TestRuntime {
                 starts: Arc::clone(&starts),
+                stops: Arc::clone(&stops),
                 configs: Arc::clone(&configs),
                 fail,
             },
         );
-        (registry, starts, configs)
+        (registry, starts, stops, configs)
     }
 
     #[tokio::test]
-    async fn acquire_starts_runtime_with_supplied_config_when_no_instance_is_idle() {
-        let (registry, starts, configs) = registry(false);
+    async fn invoke_starts_runtime_with_supplied_config_when_no_instance_is_idle() {
+        let (registry, starts, _, configs) = registry(false);
         let pool = pool(registry);
         let config = RuntimeConfig {
             artifact: b"module-a".as_slice().into(),
+            limits: runtime_core::ExecutionLimits::default(),
         };
 
-        let result = pool.acquire(&key("module-a"), config).await;
+        let result = pool
+            .invoke(key("module-a"), config, request(b"input"))
+            .await;
 
         assert!(result.is_ok());
         assert_eq!(starts.load(Ordering::SeqCst), 1);
@@ -383,71 +404,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acquire_reuses_matching_idle_instance_without_starting_runtime() {
-        let (registry, starts, _) = registry(false);
+    async fn invoke_reuses_matching_idle_instance_without_starting_runtime() {
+        let (registry, starts, _, _) = registry(false);
         let pool = pool(registry);
         pool.idle.lock().await.insert(
             key("module-a"),
             vec![IdleInstance {
                 instance: Box::new(TestInstance {
                     output: b"reused".to_vec(),
+                    stops: Arc::new(AtomicUsize::new(0)),
                 }),
                 last_used: Instant::now(),
             }],
         );
 
-        let result = pool
-            .acquire(
-                &key("module-a"),
-                RuntimeConfig {
-                    artifact: b"module-a".as_slice().into(),
-                },
-            )
-            .await;
-        let mut instance = result.ok();
-        let output = if let Some(instance) = instance.as_mut() {
-            instance.invoke(request(b"input")).await.ok()
-        } else {
-            None
-        };
+        for _ in 0..2 {
+            let result = pool
+                .invoke(
+                    key("module-a"),
+                    RuntimeConfig {
+                        artifact: b"module-a".as_slice().into(),
+                        limits: runtime_core::ExecutionLimits::default(),
+                    },
+                    request(b"input"),
+                )
+                .await;
 
-        assert!(
-            matches!(output.and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"reused")
-        );
-        assert_eq!(starts.load(Ordering::SeqCst), 0);
-        assert!(
-            pool.idle
-                .lock()
-                .await
-                .get(&key("module-a"))
-                .is_some_and(Vec::is_empty)
-        );
+            assert!(
+                matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"reused")
+            );
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                pool.idle.lock().await.get(&key("module-a")).map(Vec::len),
+                Some(1)
+            );
+        }
     }
 
     #[tokio::test]
-    async fn acquire_does_not_reuse_instance_for_different_artifact() {
-        let (registry, starts, _) = registry(false);
+    async fn invoke_does_not_reuse_instance_for_different_artifact() {
+        let (registry, starts, _, _) = registry(false);
         let pool = pool(registry);
         pool.idle.lock().await.insert(
             key("module-a"),
             vec![IdleInstance {
                 instance: Box::new(TestInstance {
                     output: b"reused".to_vec(),
+                    stops: Arc::new(AtomicUsize::new(0)),
                 }),
                 last_used: Instant::now(),
             }],
         );
 
         let result = pool
-            .acquire(
-                &key("module-b"),
+            .invoke(
+                key("module-b"),
                 RuntimeConfig {
                     artifact: b"module-b".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
+                request(b"input"),
             )
             .await;
 
-        assert!(result.is_ok());
+        assert!(
+            matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == b"module-b")
+        );
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert_eq!(
             pool.idle.lock().await.get(&key("module-a")).map(Vec::len),
@@ -456,42 +478,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acquire_reports_unsupported_runtime() {
-        let pool = pool(RuntimeRegistry::default());
-
-        let result = pool
-            .acquire(
-                &key("module-a"),
-                RuntimeConfig {
-                    artifact: b"module-a".as_slice().into(),
-                },
-            )
-            .await;
-
-        assert!(matches!(result, Err(RuntimeError::Unsupported(_))));
-    }
-
-    #[tokio::test]
-    async fn acquire_propagates_runtime_start_failure() {
-        let (registry, starts, _) = registry(true);
-        let pool = pool(registry);
-
-        let result = pool
-            .acquire(
-                &key("module-a"),
-                RuntimeConfig {
-                    artifact: b"module-a".as_slice().into(),
-                },
-            )
-            .await;
-
-        assert!(matches!(result, Err(RuntimeError::Start(message)) if message == "test failure"));
-        assert_eq!(starts.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn invoke_starts_instance_and_caches_it_after_success() {
-        let (registry, starts, _) = registry(false);
+    async fn invoke_propagates_runtime_start_failure() {
+        let (registry, starts, _, _) = registry(true);
         let pool = pool(registry);
 
         let result = pool
@@ -499,6 +487,29 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
+                },
+                request(b"input"),
+            )
+            .await;
+
+        assert!(matches!(result, Err(RuntimeError::Start(message)) if message == "test failure"));
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.available_capacity(), 1);
+        assert!(pool.idle.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invoke_starts_instance_and_caches_it_after_success() {
+        let (registry, starts, _, _) = registry(false);
+        let pool = pool(registry);
+
+        let result = pool
+            .invoke(
+                key("module-a"),
+                RuntimeConfig {
+                    artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"input"),
             )
@@ -532,6 +543,7 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"request"),
             )
@@ -566,6 +578,7 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"request"),
             )
@@ -599,6 +612,7 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"request"),
             )
@@ -608,6 +622,7 @@ mod tests {
             matches!(result, Err(RuntimeError::Execution(message)) if message == "invoke failed")
         );
         assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.available_capacity(), 1);
         assert!(
             pool.idle
                 .lock()
@@ -618,7 +633,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invoke_returns_result_even_if_releasing_instance_fails() {
+    async fn invoke_returns_result_even_if_stopping_instance_fails() {
         let mut pool = pool(RuntimeRegistry::default());
         pool.config.max_idle_instances = 0;
         let payloads = Arc::new(Mutex::new(Vec::new()));
@@ -636,6 +651,7 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"request"),
             )
@@ -655,7 +671,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invoke_propagates_acquire_failure() {
+    async fn invoke_reports_unsupported_runtime() {
         let pool = pool(RuntimeRegistry::default());
 
         let result = pool
@@ -663,6 +679,7 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"request"),
             )
@@ -674,7 +691,7 @@ mod tests {
 
     #[tokio::test]
     async fn invoke_returns_execution_error_when_semaphore_is_closed() {
-        let (registry, starts, _) = registry(false);
+        let (registry, starts, _, _) = registry(false);
         let pool = pool(registry);
         pool.semaphore.close();
 
@@ -683,6 +700,7 @@ mod tests {
                 key("module-a"),
                 RuntimeConfig {
                     artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
                 },
                 request(b"request"),
             )
@@ -693,18 +711,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn release_caches_instance_with_current_timestamp_below_limit() {
+    async fn invoke_refreshes_cached_instance_timestamp_below_limit() {
         let pool = pool(RuntimeRegistry::default());
+        let payloads = Arc::new(Mutex::new(Vec::new()));
         let stops = Arc::new(AtomicUsize::new(0));
         let before = Instant::now();
+        pool.idle.lock().await.insert(
+            key("module-a"),
+            vec![IdleInstance {
+                instance: invoking_instance(&payloads, &stops, false, false, false),
+                last_used: before - std::time::Duration::from_secs(60),
+            }],
+        );
 
         let result = pool
-            .release(
+            .invoke(
                 key("module-a"),
-                Box::new(StoppableInstance {
-                    stops: Arc::clone(&stops),
-                    fail: false,
-                }),
+                RuntimeConfig {
+                    artifact: b"module-a".as_slice().into(),
+                    limits: runtime_core::ExecutionLimits::default(),
+                },
+                request(b"input"),
             )
             .await;
         let after = Instant::now();
@@ -721,80 +748,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn release_stops_instance_when_global_idle_limit_is_reached() {
-        let mut pool = pool(RuntimeRegistry::default());
+    async fn invoke_stops_instance_when_global_idle_limit_is_reached() {
+        let (registry, starts, stops, _) = registry(false);
+        let mut pool = pool(registry);
         pool.config.max_idle_instances = 1;
-        let stops = Arc::new(AtomicUsize::new(0));
 
-        let first = pool
-            .release(
-                key("module-a"),
-                Box::new(StoppableInstance {
-                    stops: Arc::clone(&stops),
-                    fail: false,
-                }),
-            )
-            .await;
-        let second = pool
-            .release(
-                key("module-b"),
-                Box::new(StoppableInstance {
-                    stops: Arc::clone(&stops),
-                    fail: false,
-                }),
-            )
-            .await;
+        for artifact in ["module-a", "module-b"] {
+            let result = pool
+                .invoke(
+                    key(artifact),
+                    RuntimeConfig {
+                        artifact: artifact.as_bytes().to_vec().into(),
+                        limits: runtime_core::ExecutionLimits::default(),
+                    },
+                    request(b"input"),
+                )
+                .await;
 
-        assert!(first.is_ok());
-        assert!(second.is_ok());
+            assert!(
+                matches!(result.ok().and_then(|response| response.result), Some(InvocationResult::Output(output)) if output == artifact.as_bytes())
+            );
+        }
+
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
         assert_eq!(stops.load(Ordering::SeqCst), 1);
         let idle = pool.idle.lock().await;
         assert_eq!(idle.get(&key("module-a")).map(Vec::len), Some(1));
         assert!(idle.get(&key("module-b")).is_none());
+        assert_eq!(idle.values().map(Vec::len).sum::<usize>(), 1);
         drop(idle);
     }
 
     #[tokio::test]
-    async fn release_stops_instance_when_idle_limit_is_zero() {
-        let mut pool = pool(RuntimeRegistry::default());
+    async fn invoke_stops_instance_when_idle_limit_is_zero() {
+        let (registry, starts, stops, _) = registry(false);
+        let mut pool = pool(registry);
         pool.config.max_idle_instances = 0;
-        let stops = Arc::new(AtomicUsize::new(0));
 
-        let result = pool
-            .release(
-                key("module-a"),
-                Box::new(StoppableInstance {
-                    stops: Arc::clone(&stops),
-                    fail: false,
-                }),
-            )
-            .await;
+        for _ in 0..2 {
+            let result = pool
+                .invoke(
+                    key("module-a"),
+                    RuntimeConfig {
+                        artifact: b"module-a".as_slice().into(),
+                        limits: runtime_core::ExecutionLimits::default(),
+                    },
+                    request(b"input"),
+                )
+                .await;
 
-        assert!(result.is_ok());
-        assert_eq!(stops.load(Ordering::SeqCst), 1);
-        assert!(pool.idle.lock().await.is_empty());
-    }
+            assert!(result.is_ok());
+            assert!(pool.idle.lock().await.is_empty());
+        }
 
-    #[tokio::test]
-    async fn release_propagates_stop_failure_when_full() {
-        let mut pool = pool(RuntimeRegistry::default());
-        pool.config.max_idle_instances = 0;
-        let stops = Arc::new(AtomicUsize::new(0));
-
-        let result = pool
-            .release(
-                key("module-a"),
-                Box::new(StoppableInstance {
-                    stops: Arc::clone(&stops),
-                    fail: true,
-                }),
-            )
-            .await;
-
-        assert!(
-            matches!(result, Err(RuntimeError::Stop(message)) if message == "test stop failure")
-        );
-        assert_eq!(stops.load(Ordering::SeqCst), 1);
-        assert!(pool.idle.lock().await.is_empty());
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_eq!(stops.load(Ordering::SeqCst), 2);
+        assert_eq!(pool.available_capacity(), 1);
     }
 }

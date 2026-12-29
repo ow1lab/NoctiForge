@@ -1,55 +1,101 @@
-use std::sync::Arc;
+use std::{future::Future, io::Read, sync::Arc, time::Duration};
 
-use artifact_core::{ArtifactRepository, Digest};
+use artifact_core::{ArtifactError, ArtifactReadLimits, ArtifactRepository, Digest};
+use prost::Message;
 use runtime_core::{InvokeRequest, InvokeResponse, RuntimeError, RuntimeKind};
 
 use crate::{
     error::WorkerError,
+    policy::{Admission, WorkerPolicy},
     pool::{InstancePool, PoolKey},
 };
 
 pub struct Worker {
     pool: InstancePool,
     repository: Arc<dyn ArtifactRepository>,
+    policy: WorkerPolicy,
+    preparations: Arc<tokio::sync::Semaphore>,
     shutdown: tokio::sync::watch::Sender<bool>,
     shutdown_lock: tokio::sync::Mutex<()>,
 }
 
 impl Worker {
     pub fn new(pool: InstancePool, repository: Arc<dyn ArtifactRepository>) -> Self {
+        let policy = WorkerPolicy::default();
+        Self::build(pool, repository, policy)
+    }
+
+    /// Constructs a Worker with immutable operator-owned resource limits.
+    ///
+    /// # Errors
+    /// Rejects invalid finite budgets or defaults exceeding ceilings.
+    pub fn with_policy(
+        pool: InstancePool,
+        repository: Arc<dyn ArtifactRepository>,
+        policy: WorkerPolicy,
+    ) -> Result<Self, WorkerError> {
+        policy.validate()?;
+        Ok(Self::build(pool, repository, policy))
+    }
+
+    fn build(
+        mut pool: InstancePool,
+        repository: Arc<dyn ArtifactRepository>,
+        policy: WorkerPolicy,
+    ) -> Self {
+        pool.configure_resources(&policy);
         Self {
             pool,
             repository,
+            preparations: Arc::new(tokio::sync::Semaphore::new(policy.preparation_concurrency)),
+            policy,
             shutdown: tokio::sync::watch::channel(false).0,
             shutdown_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Available execution slots from the existing instance pool.
+    /// Complete serialized invocation-request allowance (excluding routing envelope).
+    #[must_use]
+    pub const fn request_limit(&self) -> usize {
+        self.policy.defaults.request_bytes
+    }
+
+    /// Largest artifact-requestable complete serialized invocation response.
+    #[must_use]
+    pub const fn response_limit(&self) -> usize {
+        self.policy.ceilings.response_bytes
+    }
+
     #[must_use]
     pub fn available_capacity(&self) -> usize {
         self.pool.available_capacity()
     }
 
-    /// Remove expired instances from the shared pool.
     pub async fn cleanup_idle(&self) {
         self.pool.cleanup_idle().await;
     }
 
-    /// Stop idle instances after the transport has drained active requests.
     pub async fn shutdown(&self) {
         self.shutdown.send_replace(true);
         let shutdown = self.shutdown_lock.lock().await;
         self.pool.shutdown().await;
+        // Blocking decompression retains a preparation permit until real completion.
+        if let Ok(permits) = Arc::clone(&self.preparations)
+            .acquire_many_owned(
+                u32::try_from(self.policy.preparation_concurrency).unwrap_or(u32::MAX),
+            )
+            .await
+        {
+            self.preparations.close();
+            drop(permits);
+        }
         drop(shutdown);
     }
 
-    /// Invokes the artifact with the given request using a pooled runtime instance.
+    /// Invoke an immutable artifact using the same policy for all entrypoints.
     ///
     /// # Errors
-    ///
-    /// Returns an error if fetching the artifact manifest or blob fails, or if the
-    /// runtime pool cannot execute the request.
+    /// Returns typed repository, policy, resource, timeout, and runtime failures.
     #[tracing::instrument(level = "debug", skip_all, fields(%artifact))]
     pub async fn invoke(
         &self,
@@ -72,37 +118,132 @@ impl Worker {
         artifact: Digest,
         request: InvokeRequest,
     ) -> Result<InvokeResponse, WorkerError> {
-        let started = std::time::Instant::now();
-        tracing::debug!(%artifact, "Resolving invocation artifacts");
-        let metadata = self.repository.get_manifest(&artifact).await?;
-        let blob = self.repository.get_blob(&metadata.main.digest).await?;
+        // Inspect the entire envelope before encoding or fetching artifacts.
+        if request.encoded_len() > self.policy.defaults.request_bytes {
+            return Err(RuntimeError::ResourceExhausted("request").into());
+        }
+        let mut admission = Admission::new(self.policy.admission_timeout);
+        let preparation: artifact_core::WorkLease =
+            Arc::new(admission.acquire(&self.preparations).await?);
+        let read_limits = ArtifactReadLimits {
+            manifest_bytes: self.policy.manifest_bytes,
+            blob_bytes: self.policy.blob_bytes,
+        };
+        let metadata = fetch(
+            || {
+                self.repository.get_manifest_leased(
+                    &artifact,
+                    read_limits,
+                    Arc::clone(&preparation),
+                )
+            },
+            "manifest fetch",
+        )
+        .await?;
+        metadata.validate()?;
+        if metadata.schema_version != 1 {
+            return Err(ArtifactError::UnsupportedSchemaVersion(metadata.schema_version).into());
+        }
+        let limits = self.policy.resolve(metadata.resources.as_ref())?;
+        let blob = fetch(
+            || {
+                self.repository.get_blob_leased(
+                    &metadata.main.digest,
+                    self.policy.blob_bytes,
+                    Arc::clone(&preparation),
+                )
+            },
+            "blob fetch",
+        )
+        .await?;
+        let actual_size = u64::try_from(blob.len())
+            .map_err(|_| RuntimeError::ResourceExhausted("stored artifact"))?;
+        if actual_size != metadata.main.size {
+            return Err(ArtifactError::SizeMismatch {
+                expected: metadata.main.size,
+                actual: actual_size,
+            }
+            .into());
+        }
+        self.repository
+            .cache_manifest_leased(&artifact, metadata.clone(), Arc::clone(&preparation))
+            .await?;
+        let module_limit = self.policy.module_bytes;
         let blob = if metadata.main.media_type == "application/wasm+zstd" {
-            tracing::debug!(%artifact, compressed_size = blob.len(), "Decompressing WASM artifact");
-            tokio::task::spawn_blocking(move || zstd::stream::decode_all(blob.as_ref()))
-                .await
-                .map_err(|error| {
-                    RuntimeError::Start(format!("artifact decompression task failed: {error}"))
-                })?
-                .map_err(|error| {
-                    RuntimeError::Start(format!("failed to decompress artifact: {error}"))
-                })?
-                .into()
+            // Ownership moves into the blocking job. Dropping this request or its
+            // JoinHandle cannot free preparation capacity while decoding continues.
+            tokio::task::spawn_blocking(move || {
+                let _preparation = preparation;
+                let decoder = zstd::stream::read::Decoder::new(blob.as_ref()).map_err(|error| {
+                    RuntimeError::Start(format!("artifact decompression: {error}"))
+                })?;
+                let bound = u64::try_from(module_limit)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1);
+                let mut output = Vec::new();
+                decoder
+                    .take(bound)
+                    .read_to_end(&mut output)
+                    .map_err(|error| {
+                        RuntimeError::Start(format!("artifact decompression: {error}"))
+                    })?;
+                if output.len() > module_limit {
+                    return Err(RuntimeError::ResourceExhausted("decoded artifact"));
+                }
+                Ok(output.into())
+            })
+            .await
+            .map_err(|error| RuntimeError::Start(format!("decompression task: {error}")))??
         } else {
+            if blob.len() > module_limit {
+                return Err(RuntimeError::ResourceExhausted("decoded artifact").into());
+            }
+            drop(preparation);
             blob
         };
-
         let key = PoolKey {
             runtime: match metadata.runtime {
                 artifact_core::manifest::RuntimeSpec::Wasm => RuntimeKind::Wasm,
             },
             artifact,
         };
-
-        tracing::info!(%artifact, runtime = ?key.runtime, "Executing artifact locally");
-        tracing::debug!(%artifact, module_size = blob.len(), "Artifact prepared for execution");
-        let runtime = runtime_core::RuntimeConfig { artifact: blob };
-        let response = self.pool.invoke(key, runtime, request).await?;
-        tracing::debug!(%artifact, elapsed_ms = started.elapsed().as_millis(), "Worker invocation finished");
-        Ok(response)
+        Ok(self
+            .pool
+            .invoke_admitted(
+                key,
+                runtime_core::RuntimeConfig {
+                    artifact: blob,
+                    limits,
+                },
+                request,
+                &mut admission,
+            )
+            .await?)
     }
+}
+
+/// One retry loop per logical read. Repository adapters must not independently
+/// retry: only typed transient failures qualify, never integrity or format errors.
+async fn fetch<T, F, Fut>(mut read: F, phase: &'static str) -> Result<T, WorkerError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ArtifactError>>,
+{
+    for seconds in [1, 3, 5] {
+        match tokio::time::timeout(Duration::from_secs(seconds), read()).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(ArtifactError::Unavailable(message))) => {
+                if seconds == 5 {
+                    return Err(ArtifactError::Unavailable(message).into());
+                }
+            }
+            Ok(Err(ArtifactError::Timeout)) | Err(_) => {
+                if seconds == 5 {
+                    return Err(RuntimeError::Timeout(phase).into());
+                }
+            }
+            Ok(Err(error)) => return Err(error.into()),
+        }
+    }
+    Err(RuntimeError::Timeout(phase).into())
 }

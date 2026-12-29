@@ -4,9 +4,11 @@ use std::{
     time::Duration,
 };
 
-use artifact_core::{ArtifactError, ArtifactPublication, Digest, manifest::ArtifactManifest};
+use artifact_core::{
+    ArtifactError, ArtifactPublication, Digest, WorkLease, manifest::ArtifactManifest,
+};
 use bytes::Bytes;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::PUBLICATION_PATH;
 
@@ -44,29 +46,63 @@ impl PublicationStore {
     }
 
     pub async fn put_blob(&self, content: Bytes) -> Result<(Digest, u64), ArtifactError> {
+        self.put_blob_leased(content, None).await
+    }
+
+    pub async fn put_blob_leased(
+        &self,
+        content: Bytes,
+        lease: Option<WorkLease>,
+    ) -> Result<(Digest, u64), ArtifactError> {
         let digest = Digest::new(&content);
         let size = u64::try_from(content.len()).map_err(storage_error)?;
-        self.write(move |transaction| insert_blob(transaction, digest, &content))
-            .await?;
+        self.write_leased(
+            move |transaction| insert_blob(transaction, digest, &content),
+            lease,
+        )
+        .await?;
         Ok((digest, size))
     }
 
     pub async fn put_manifest(&self, manifest: ArtifactManifest) -> Result<Digest, ArtifactError> {
+        self.put_manifest_leased(manifest, None).await
+    }
+
+    pub async fn put_manifest_leased(
+        &self,
+        manifest: ArtifactManifest,
+        lease: Option<WorkLease>,
+    ) -> Result<Digest, ArtifactError> {
+        manifest.validate()?;
         let content = serde_yaml::to_string(&manifest)?.into_bytes();
         let digest = Digest::new(&content);
-        self.write(move |transaction| {
-            insert_manifest(transaction, digest, manifest.main.digest, &content)
-        })
+        self.write_leased(
+            move |transaction| insert_manifest(transaction, digest, manifest.main.digest, &content),
+            lease,
+        )
         .await?;
         Ok(digest)
     }
 
+    #[cfg(test)]
     async fn write<F>(&self, operation: F) -> Result<(), ArtifactError>
+    where
+        F: FnOnce(&Connection) -> Result<(), ArtifactError> + Send + 'static,
+    {
+        self.write_leased(operation, None).await
+    }
+
+    async fn write_leased<F>(
+        &self,
+        operation: F,
+        lease: Option<WorkLease>,
+    ) -> Result<(), ArtifactError>
     where
         F: FnOnce(&Connection) -> Result<(), ArtifactError> + Send + 'static,
     {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             let mut connection = connect(&path)?;
             if let Some(directory) = path.parent() {
                 sync_directory_ancestors(directory)?;
@@ -94,6 +130,59 @@ impl PublicationStore {
         .map(Option::flatten)
     }
 
+    pub async fn blob_bounded(
+        &self,
+        digest: Digest,
+        max_bytes: usize,
+    ) -> Result<Option<Bytes>, ArtifactError> {
+        self.blob_leased(digest, max_bytes, None).await
+    }
+
+    pub async fn blob_leased(
+        &self,
+        digest: Digest,
+        max_bytes: usize,
+        lease: Option<WorkLease>,
+    ) -> Result<Option<Bytes>, ArtifactError> {
+        self.run_if_present_leased(
+            move |connection| {
+                read_content_bounded(
+                    &connection,
+                    "SELECT content FROM blobs WHERE digest = ?1",
+                    digest,
+                    max_bytes,
+                    "stored artifact",
+                )
+                .map(|content| content.map(Bytes::from))
+            },
+            lease,
+        )
+        .await
+        .map(Option::flatten)
+    }
+
+    pub async fn manifest_bounded(
+        &self,
+        digest: Digest,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, ArtifactError> {
+        self.manifest_leased(digest, max_bytes, None).await
+    }
+
+    pub async fn manifest_leased(
+        &self,
+        digest: Digest,
+        max_bytes: usize,
+        lease: Option<WorkLease>,
+    ) -> Result<Option<Vec<u8>>, ArtifactError> {
+        self.run_if_present_leased(
+            move |connection| read_manifest_bounded(&connection, digest, max_bytes),
+            lease,
+        )
+        .await
+        .map(Option::flatten)
+    }
+
     pub async fn manifest(&self, digest: Digest) -> Result<Option<Vec<u8>>, ArtifactError> {
         self.run_if_present(move |connection| read_manifest(&connection, digest))
             .await
@@ -105,8 +194,21 @@ impl PublicationStore {
         T: Send + 'static,
         F: FnOnce(Connection) -> Result<T, ArtifactError> + Send + 'static,
     {
+        self.run_if_present_leased(operation, None).await
+    }
+
+    async fn run_if_present_leased<T, F>(
+        &self,
+        operation: F,
+        lease: Option<WorkLease>,
+    ) -> Result<Option<T>, ArtifactError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Connection) -> Result<T, ArtifactError> + Send + 'static,
+    {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             if path.try_exists()? {
                 operation(connect(&path)?).map(Some)
             } else {
@@ -249,24 +351,36 @@ fn read_manifest(
     connection: &Connection,
     digest: Digest,
 ) -> Result<Option<Vec<u8>>, ArtifactError> {
-    let existing: Option<(String, Vec<u8>)> = connection
-        .query_row(
-            "SELECT blob_digest, content FROM manifests WHERE digest = ?1",
-            [digest.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
+    read_manifest_bounded(connection, digest, usize::MAX)
+}
+
+fn read_manifest_bounded(
+    connection: &Connection,
+    digest: Digest,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, ArtifactError> {
+    let mut statement = connection
+        .prepare("SELECT blob_digest, content FROM manifests WHERE digest = ?1")
         .map_err(storage_error)?;
-    existing
-        .map(|(blob_digest, content)| {
-            verify_content(digest, &content)?;
-            let manifest: ArtifactManifest = serde_yaml::from_slice(&content)?;
-            if manifest.main.digest.to_string() != blob_digest {
-                return Err(storage_error("manifest blob reference conflict"));
-            }
-            Ok(content)
-        })
-        .transpose()
+    let mut rows = statement
+        .query([digest.to_string()])
+        .map_err(storage_error)?;
+    let Some(row) = rows.next().map_err(storage_error)? else {
+        return Ok(None);
+    };
+    let value = row.get_ref(1).map_err(storage_error)?;
+    let content = value.as_blob().map_err(storage_error)?;
+    if content.len() > max_bytes {
+        return Err(ArtifactError::ResourceExhausted("manifest"));
+    }
+    verify_content(digest, content)?;
+    let manifest: ArtifactManifest = serde_yaml::from_slice(content)?;
+    manifest.validate()?;
+    let blob_digest: String = row.get(0).map_err(storage_error)?;
+    if manifest.main.digest.to_string() != blob_digest {
+        return Err(storage_error("manifest blob reference conflict"));
+    }
+    Ok(Some(content.to_vec()))
 }
 
 fn verify_content(digest: Digest, content: &[u8]) -> Result<(), ArtifactError> {
@@ -285,14 +399,31 @@ fn read_content(
     query: &str,
     digest: Digest,
 ) -> Result<Option<Vec<u8>>, ArtifactError> {
-    let content: Option<Vec<u8>> = connection
-        .query_row(query, [digest.to_string()], |row| row.get(0))
-        .optional()
+    read_content_bounded(connection, query, digest, usize::MAX, "stored artifact")
+}
+
+fn read_content_bounded(
+    connection: &Connection,
+    query: &str,
+    digest: Digest,
+    max_bytes: usize,
+    resource: &'static str,
+) -> Result<Option<Vec<u8>>, ArtifactError> {
+    let mut statement = connection.prepare(query).map_err(storage_error)?;
+    let mut rows = statement
+        .query([digest.to_string()])
         .map_err(storage_error)?;
-    if let Some(content) = &content {
-        verify_content(digest, content)?;
+    let Some(row) = rows.next().map_err(storage_error)? else {
+        return Ok(None);
+    };
+    // SQLite owns this borrowed value. Reject before allocating an application-owned copy.
+    let value = row.get_ref(0).map_err(storage_error)?;
+    let content = value.as_blob().map_err(storage_error)?;
+    if content.len() > max_bytes {
+        return Err(ArtifactError::ResourceExhausted(resource));
     }
-    Ok(content)
+    verify_content(digest, content)?;
+    Ok(Some(content.to_vec()))
 }
 
 fn sync_directory_ancestors(directory: &Path) -> Result<(), ArtifactError> {
@@ -335,6 +466,7 @@ mod tests {
                 media_type: media_type.to_owned(),
             },
             runtime: RuntimeSpec::Wasm,
+            resources: None,
         };
         ArtifactPublication::new(manifest.digest().unwrap(), manifest, blob).unwrap()
     }

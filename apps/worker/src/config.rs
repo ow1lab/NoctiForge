@@ -10,6 +10,9 @@ pub struct Config {
     pub listen: SocketAddr,
     #[arg(long, default_value = "/var/lib/noctiforge/artifact")]
     pub storage_path: PathBuf,
+    /// Operator-owned YAML resource policy; omitted fields use safe defaults.
+    #[arg(long)]
+    pub resource_policy: Option<PathBuf>,
     /// Optional artifact endpoint; connected only on a local cache miss.
     #[arg(long, env = "NOCTIFORGE_ARTIFACT_ENDPOINT")]
     pub remote: Option<String>,

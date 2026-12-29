@@ -64,7 +64,10 @@ impl SchedulerService for Service {
             .map_err(|_| Status::invalid_argument("Invalid worker endpoint"))?
             .connect_timeout(Duration::from_secs(3));
         // Lazy channels are reusable and never hold the registry lock during I/O.
-        let connection = WorkerServiceClient::new(endpoint.connect_lazy());
+        let connection = WorkerServiceClient::new(endpoint.connect_lazy())
+            // Do not impose tonic's default cap over the selected Worker's policy.
+            .max_decoding_message_size(usize::MAX)
+            .max_encoding_message_size(usize::MAX);
         let epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Status::internal("Unable to create registration"))?

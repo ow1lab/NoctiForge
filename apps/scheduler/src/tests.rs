@@ -50,6 +50,16 @@ impl WorkerService for Echo {
         if payload == b"fail" {
             return Err(Status::failed_precondition("worker error"));
         }
+        if payload == b"resource" {
+            return Err(Status::resource_exhausted(
+                "RESOURCE_EXHAUSTED: handler fuel limit exceeded",
+            ));
+        }
+        if payload == b"deadline" {
+            return Err(Status::deadline_exceeded(
+                "DEADLINE_EXCEEDED: handler timed out",
+            ));
+        }
         if payload == b"slow" {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
@@ -148,6 +158,22 @@ async fn two_worker_cluster_forwarding_fairness_errors_and_no_retries() -> color
     );
     let after: usize = counts.iter().map(|c| c.load(Ordering::SeqCst)).sum();
     assert_eq!(after.saturating_sub(before), 1);
+    for (payload, code) in [
+        (b"resource".as_slice(), tonic::Code::ResourceExhausted),
+        (b"deadline".as_slice(), tonic::Code::DeadlineExceeded),
+    ] {
+        let before: usize = counts.iter().map(|c| c.load(Ordering::SeqCst)).sum();
+        assert_eq!(
+            client.invoke(invoke(payload)).await.err().map(|e| e.code()),
+            Some(code)
+        );
+        let after: usize = counts.iter().map(|c| c.load(Ordering::SeqCst)).sum();
+        assert_eq!(
+            after.saturating_sub(before),
+            1,
+            "resource failures must not authorize redispatch"
+        );
+    }
     assert_eq!(
         client.invoke(invoke(b"slow")).await.err().map(|e| e.code()),
         Some(tonic::Code::DeadlineExceeded)

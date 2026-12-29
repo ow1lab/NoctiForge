@@ -62,6 +62,7 @@ pub async fn artifact(repository: &dyn ArtifactRepository, result: InvocationRes
                 media_type: "application/wasm".into(),
             },
             runtime: RuntimeSpec::Wasm,
+            resources: None,
         })
         .await
         .unwrap()
@@ -113,6 +114,37 @@ fn configuration_rejects_zero_capacity_and_timer_intervals() {
 }
 
 #[test]
+fn operator_yaml_policy_is_strict_and_uses_independent_defaults() {
+    let config =
+        config::Config::try_parse_from(["worker", "--resource-policy", "worker.yaml"]).unwrap();
+    assert_eq!(
+        config.resource_policy.as_deref(),
+        Some(std::path::Path::new("worker.yaml"))
+    );
+    let policy = worker::WorkerPolicy::from_yaml("defaults:\n  handler_fuel: 20000000\nceilings:\n  handler_timeout_ms: 60000\nrequest_bytes: 4096\n").unwrap();
+    assert_eq!(policy.defaults.handler_fuel, 20_000_000);
+    assert_eq!(policy.ceilings.handler_fuel, 100_000_000);
+    assert_eq!(policy.defaults.handler_timeout, Duration::from_secs(30));
+    assert_eq!(policy.ceilings.handler_timeout, Duration::from_secs(60));
+    assert_eq!(policy.defaults.request_bytes, 4096);
+    for source in [
+        "defaults:\n  handler_fuel: 0\n",
+        "defaults:\n  handler_fuel: null\n",
+        "defaults:\n  memory_bytes: -1\n",
+        "defaults:\n  handler_fuel: 18446744073709551616\n",
+        "defaults:\n  handler_fuel: 100000001\n",
+        "preparation_concurrency: 0\n",
+        "startup_timeout_ms: 0\n",
+        "defaults:\n  unexpected: 1\n",
+        "unexpected: 1\n",
+        "request_bytes: '4096'\n",
+        "defaults: null\n",
+    ] {
+        assert!(worker::WorkerPolicy::from_yaml(source).is_err(), "{source}");
+    }
+}
+
+#[test]
 fn error_mapping_is_typed_and_sanitized() {
     use artifact_core::ArtifactError;
     use runtime_core::RuntimeError;
@@ -129,6 +161,38 @@ fn error_mapping_is_typed_and_sanitized() {
         (
             WorkerError::Runtime(RuntimeError::Execution("secret guest diagnostics".into())),
             tonic::Code::Internal,
+        ),
+        (
+            WorkerError::Runtime(RuntimeError::ResourceExhausted("handler fuel")),
+            tonic::Code::ResourceExhausted,
+        ),
+        (
+            WorkerError::Runtime(RuntimeError::Timeout("allocation")),
+            tonic::Code::DeadlineExceeded,
+        ),
+        (
+            WorkerError::Runtime(RuntimeError::Policy(
+                "secret internal policy details".into(),
+            )),
+            tonic::Code::FailedPrecondition,
+        ),
+        (
+            WorkerError::Runtime(RuntimeError::InvalidPolicy(
+                "secret malformed policy details".into(),
+            )),
+            tonic::Code::InvalidArgument,
+        ),
+        (
+            WorkerError::Artifact(ArtifactError::InvalidResources("invalid field")),
+            tonic::Code::InvalidArgument,
+        ),
+        (
+            WorkerError::Artifact(ArtifactError::ResourceExhausted("manifest")),
+            tonic::Code::ResourceExhausted,
+        ),
+        (
+            WorkerError::Artifact(ArtifactError::Timeout),
+            tonic::Code::DeadlineExceeded,
         ),
         (WorkerError::ShuttingDown, tonic::Code::Unavailable),
     ] {
@@ -209,6 +273,78 @@ async fn grpc_wasm_validation_problems_and_concurrent_requests() {
         .unwrap()
         .unwrap();
     assert!(client.invoke(request(digest)).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_enforces_shared_policy_and_recovers_after_resource_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let repository = Arc::new(FilesystemRepository::new(root.path().into()).await.unwrap());
+    let valid = artifact(
+        repository.as_ref(),
+        InvocationResult::Output(b"ok".to_vec()),
+    )
+    .await;
+    let large = artifact(repository.as_ref(), InvocationResult::Output(vec![0; 128])).await;
+    let problem = artifact(
+        repository.as_ref(),
+        InvocationResult::Problem(Problem {
+            r#type: "example/problem".into(),
+            details: "x".repeat(128),
+        }),
+    )
+    .await;
+    let mut incompatible = repository.get_manifest(&valid).await.unwrap();
+    incompatible.resources = Some(artifact_core::manifest::ArtifactResources {
+        memory_bytes: Some(512 * 1024 * 1024),
+        ..Default::default()
+    });
+    let incompatible = repository.put_manifest(incompatible).await.unwrap();
+    let mut policy = worker::WorkerPolicy::default();
+    policy.defaults.response_bytes = 32;
+    policy.defaults.request_bytes = 32;
+    let mut registry = RuntimeRegistry::default();
+    registry.register(RuntimeKind::Wasm, WasmEngine::default());
+    let worker = Arc::new(
+        Worker::with_policy(
+            InstancePool::new(Arc::new(registry), worker::config::PoolConfig::default()),
+            repository,
+            policy,
+        )
+        .unwrap(),
+    );
+    let (mut client, stop, task) = start(worker).await;
+    for (digest, expected) in [
+        (large, tonic::Code::ResourceExhausted),
+        (problem, tonic::Code::ResourceExhausted),
+        (incompatible, tonic::Code::FailedPrecondition),
+    ] {
+        let error = client.invoke(request(digest)).await.unwrap_err();
+        assert_eq!(error.code(), expected);
+        assert!(!error.message().contains("x".repeat(128).as_str()));
+        assert!(client.invoke(request(valid)).await.is_ok());
+    }
+    // The small excess reaches the shared Worker check; the larger envelope
+    // exceeds tonic's pre-decode bound and must expose the same public category.
+    for context_bytes in [64, 1024] {
+        let mut oversized = request(valid);
+        oversized.invocation.as_mut().unwrap().context = Some(runtime_core::Context {
+            invocation_id: "x".repeat(context_bytes),
+            ..Default::default()
+        });
+        let error = client.invoke(oversized).await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            tonic::Code::ResourceExhausted,
+            "{context_bytes}: {error}"
+        );
+        assert_eq!(
+            error.message(),
+            "RESOURCE_EXHAUSTED: request limit exceeded"
+        );
+        assert!(client.invoke(request(valid)).await.is_ok());
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -294,6 +430,7 @@ async fn bounded_shutdown_cancels_nonterminating_wasm() {
                 media_type: "application/wasm".into(),
             },
             runtime: RuntimeSpec::Wasm,
+            resources: None,
         })
         .await
         .unwrap();

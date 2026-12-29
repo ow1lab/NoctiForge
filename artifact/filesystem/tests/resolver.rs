@@ -78,6 +78,7 @@ fn manifest(blob: Digest) -> ArtifactManifest {
             media_type: "application/wasm".into(),
         },
         runtime: RuntimeSpec::Wasm,
+        resources: None,
     }
 }
 

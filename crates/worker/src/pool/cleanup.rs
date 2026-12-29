@@ -26,11 +26,16 @@ impl InstancePool {
                 "Stopping expired idle runtime instances"
             );
         }
-        for idle in expired {
-            if let Err(error) = idle.instance.stop().await {
-                tracing::warn!(%error, "Failed to stop idle instance");
+        // Once removed from idle storage, cleanup owns the whole batch even if
+        // the maintenance caller is cancelled while one instance is stopping.
+        let task = tokio::spawn(async move {
+            for idle in expired {
+                if let Err(error) = idle.instance.stop().await {
+                    tracing::warn!(%error, "Failed to stop idle instance");
+                }
             }
-        }
+        });
+        let _ = task.await;
     }
 
     pub async fn run_cleanup(self: Arc<Self>) {
@@ -110,6 +115,8 @@ mod tests {
             },
             semaphore: Arc::new(Semaphore::new(1)),
             idle: Mutex::new(HashMap::new()),
+            startup: Arc::new(Semaphore::new(2)),
+            admission_timeout: Duration::from_secs(10),
         }
     }
 
