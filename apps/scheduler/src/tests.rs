@@ -22,6 +22,49 @@ use std::{
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{Request, Response, Status};
 
+#[derive(Clone, Default)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl LogCapture {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(
+            &self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_owned()
+    }
+}
+
+fn assert_correlated_record(line: &str) {
+    assert!(
+        line.contains("\"invocation_id\":\"9c36d7d0-1631-4f2a-8ac8-d97b6dc1887f\""),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "\"artifact_digest\":\"{}\"",
+            artifact_core::Digest::new(b"test")
+        )),
+        "{line}"
+    );
+    assert!(line.contains("\"worker_id\":"), "{line}");
+    assert!(line.contains("\"component\":\"scheduler\""), "{line}");
+    assert!(line.contains("\"log_kind\":\"system\""), "{line}");
+}
+
 struct Echo(Arc<AtomicUsize>);
 #[tonic::async_trait]
 impl WorkerService for Echo {
@@ -78,7 +121,7 @@ impl WorkerService for Echo {
 }
 fn context() -> invocation::Context {
     invocation::Context {
-        invocation_id: "preserved-id".into(),
+        invocation_id: "9c36d7d0-1631-4f2a-8ac8-d97b6dc1887f".into(),
         values: [("key".into(), "value".into())].into(),
     }
 }
@@ -98,7 +141,16 @@ fn invoke(payload: &[u8]) -> Request<InvokeRequest> {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep dispatch counts, capacity checks, and correlated logs in one stateful two-worker lifecycle"
+)]
 async fn two_worker_cluster_forwarding_fairness_errors_and_no_retries() -> color_eyre::Result<()> {
+    let capture = LogCapture::default();
+    let _subscriber = tracing::subscriber::set_default(noctiforge_observability::subscriber(
+        "scheduler",
+        capture.clone(),
+    ));
     let registry = Workers::new(Duration::from_secs(15));
     let mut tasks = Vec::new();
     let mut counts = Vec::new();
@@ -137,6 +189,40 @@ async fn two_worker_cluster_forwarding_fairness_errors_and_no_retries() -> color
             .await
     }));
     let mut client = SchedulerServiceClient::connect(endpoint).await?;
+    for invocation_id in ["", "not-a-uuid", "9c36d7d016314f2a8ac8d97b6dc1887f"] {
+        let mut request = invoke(b"must-not-dispatch");
+        if let Some(context) = request
+            .get_mut()
+            .invocation
+            .as_mut()
+            .and_then(|i| i.context.as_mut())
+        {
+            context.invocation_id = invocation_id.into();
+        }
+        assert_eq!(
+            client.invoke(request).await.err().map(|e| e.code()),
+            Some(tonic::Code::InvalidArgument)
+        );
+    }
+    let mut missing_context = invoke(b"must-not-dispatch");
+    if let Some(invocation) = missing_context.get_mut().invocation.as_mut() {
+        invocation.context = None;
+    }
+    assert_eq!(
+        client.invoke(missing_context).await.err().map(|e| e.code()),
+        Some(tonic::Code::InvalidArgument)
+    );
+    let mut missing_invocation = invoke(b"must-not-dispatch");
+    missing_invocation.get_mut().invocation = None;
+    assert_eq!(
+        client
+            .invoke(missing_invocation)
+            .await
+            .err()
+            .map(|e| e.code()),
+        Some(tonic::Code::InvalidArgument)
+    );
+    assert!(counts.iter().all(|count| count.load(Ordering::SeqCst) == 0));
     for _ in 0..4 {
         assert_eq!(
             client.invoke(invoke(b"echo")).await?.into_inner().result,
@@ -189,12 +275,43 @@ async fn two_worker_cluster_forwarding_fairness_errors_and_no_retries() -> color
         task.abort();
         let _ = task.await;
     }
+    let logs = capture.text();
+    for outcome in ["success", "function_problem", "failure"] {
+        let records: Vec<_> = logs
+            .lines()
+            .filter(|line| line.contains(&format!("\"outcome\":\"{outcome}\"")))
+            .collect();
+        assert!(!records.is_empty(), "{logs}");
+        for record in records {
+            assert_correlated_record(record);
+            assert!(record.contains("\"duration_ms\":"));
+        }
+    }
+    assert!(logs.contains("\"event\":\"worker_selected\""));
+    assert!(logs.contains("\"status_code\":\"FailedPrecondition\""));
+    for secret in [
+        "worker error",
+        "unchanged",
+        "handler fuel limit exceeded",
+        "handler timed out",
+        "must-not-dispatch",
+        "127.0.0.1",
+        "\"key\"",
+        "\"value\"",
+    ] {
+        assert!(!logs.contains(secret), "{logs}");
+    }
     Ok(())
 }
 
 #[tokio::test]
 async fn cancellation_releases_reservation_and_invalid_requests_do_not_reserve()
 -> color_eyre::Result<()> {
+    let capture = LogCapture::default();
+    let _subscriber = tracing::subscriber::set_default(noctiforge_observability::subscriber(
+        "scheduler",
+        capture.clone(),
+    ));
     let registry = Workers::new(Duration::from_secs(15));
     let service = Service {
         registry: Arc::clone(&registry),
@@ -218,6 +335,21 @@ async fn cancellation_releases_reservation_and_invalid_requests_do_not_reserve()
         service.invoke(invalid).await.err().map(|e| e.code()),
         Some(tonic::Code::InvalidArgument)
     );
+    let occupied = registry.reserve(None)?;
+    let mut missing_id = invoke(b"must-not-dispatch");
+    if let Some(context) = missing_id
+        .get_mut()
+        .invocation
+        .as_mut()
+        .and_then(|i| i.context.as_mut())
+    {
+        context.invocation_id.clear();
+    }
+    assert_eq!(
+        service.invoke(missing_id).await.err().map(|e| e.code()),
+        Some(tonic::Code::InvalidArgument)
+    );
+    drop(occupied);
     // Poll once, then cancel while connection/response is pending.
     {
         let future = service.invoke(invoke(b"slow"));
@@ -229,6 +361,16 @@ async fn cancellation_releases_reservation_and_invalid_requests_do_not_reserve()
         ));
     }
     assert!(registry.reserve(None).is_ok());
+    let logs = capture.text();
+    let abandoned: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("\"outcome\":\"observation_abandoned\""))
+        .collect();
+    assert_eq!(abandoned.len(), 1, "{logs}");
+    for record in abandoned {
+        assert_correlated_record(record);
+        assert!(record.contains("\"duration_ms\":"));
+    }
     let mut deadline = invoke(b"slow");
     deadline.set_timeout(Duration::from_millis(10));
     assert_eq!(
@@ -236,5 +378,44 @@ async fn cancellation_releases_reservation_and_invalid_requests_do_not_reserve()
         Some(tonic::Code::DeadlineExceeded)
     );
     assert!(registry.reserve(None).is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_lifecycle_logs_exclude_endpoints_and_session_secrets() -> color_eyre::Result<()> {
+    let capture = LogCapture::default();
+    let _subscriber = tracing::subscriber::set_default(noctiforge_observability::subscriber(
+        "scheduler",
+        capture.clone(),
+    ));
+    let registration = || scheduler::Worker {
+        id: "worker-1".into(),
+        session: "session-secret".into(),
+        endpoint: "http://user:password@host".into(),
+        runtimes: vec!["wasm".into()],
+        maximum: 1,
+        available: 1,
+        connection: (),
+    };
+    let registry = scheduler::Registry::new(Duration::ZERO);
+    registry.register(registration())?;
+    registry.expire();
+    let registry = scheduler::Registry::new(Duration::from_secs(60));
+    registry.register(registration())?;
+    registry.unregister("worker-1", "session-secret")?;
+    let mut invalid = registration();
+    invalid.id = "unsafe-credential:password".into();
+    assert_eq!(registry.register(invalid), Err(scheduler::Error::Invalid));
+    let logs = capture.text();
+    for event in ["worker_registered", "worker_expired", "worker_unregistered"] {
+        assert!(logs.contains(&format!("\"event\":\"{event}\"")), "{logs}");
+    }
+    assert!(
+        logs.lines()
+            .all(|line| line.contains("\"worker_id\":\"worker-1\""))
+    );
+    for secret in ["password", "http://", "session-secret", "unsafe-credential"] {
+        assert!(!logs.contains(secret), "{logs}");
+    }
     Ok(())
 }

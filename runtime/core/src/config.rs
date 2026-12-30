@@ -23,6 +23,10 @@ pub struct ExecutionLimits {
     pub deallocation_timeout: Duration,
     pub deallocation_fuel: u64,
     pub table_elements: usize,
+    /// Combined stdout/stderr allowance for one invocation, including startup.
+    pub guest_log_bytes: usize,
+    /// Maximum guest text bytes per tracing record.
+    pub guest_log_record_bytes: usize,
 }
 
 impl ExecutionLimits {
@@ -36,6 +40,8 @@ impl ExecutionLimits {
             self.response_bytes,
             self.request_bytes,
             self.table_elements,
+            self.guest_log_bytes,
+            self.guest_log_record_bytes,
         ];
         let fuels = [
             self.startup_fuel,
@@ -82,6 +88,8 @@ impl Default for ExecutionLimits {
             deallocation_timeout: Duration::from_secs(1),
             deallocation_fuel: 1_000_000,
             table_elements: 100_000,
+            guest_log_bytes: 64 * 1024,
+            guest_log_record_bytes: 8 * 1024,
         }
     }
 }

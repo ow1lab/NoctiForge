@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Test setup helpers, like the other process tests.
+
 use std::{path::Path, process::Output, sync::Arc, time::Duration};
 
 use artifact::{Artifact, artifact::artifact_service_server::ArtifactServiceServer};
@@ -101,7 +103,7 @@ async fn storage_path_is_documented_in_public_help() {
     }
     let missing_path = output(cli().arg("--storage-path")).await;
     assert_eq!(missing_path.status.code(), Some(2));
-    assert!(missing_path.stdout.is_empty());
+    assert_eq!(missing_path.stdout, Vec::<u8>::new());
 }
 
 #[tokio::test]

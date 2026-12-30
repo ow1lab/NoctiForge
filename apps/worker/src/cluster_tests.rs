@@ -2,7 +2,7 @@
 use super::*;
 use crate::tests::{artifact, worker};
 use noctiforge_protocol::{
-    invocation::{InvokeRequest as Invocation, invoke_response::Result as Output},
+    invocation::invoke_response::Result as Output,
     scheduler::{
         InvokeRequest, scheduler_service_client::SchedulerServiceClient,
         scheduler_service_server::SchedulerServiceServer,
@@ -100,7 +100,7 @@ async fn real_cluster_recovers_after_scheduler_restart() {
         let response = client
             .invoke(InvokeRequest {
                 digest: digest.to_string(),
-                invocation: Some(Invocation::default()),
+                invocation: Some(super::tests::invocation()),
             })
             .await
             .unwrap();
@@ -121,7 +121,7 @@ async fn real_cluster_recovers_after_scheduler_restart() {
         client
             .invoke(InvokeRequest {
                 digest: digest.to_string(),
-                invocation: Some(Invocation::default())
+                invocation: Some(super::tests::invocation())
             })
             .await
             .unwrap()

@@ -3,6 +3,7 @@ mod instance;
 mod key;
 
 use color_eyre::Result;
+use tracing::Instrument;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -87,7 +88,7 @@ impl InstancePool {
         let permit = Arc::new(admission.acquire(&self.semaphore).await?);
         let idle = self.idle.lock().await.get_mut(&key).and_then(Vec::pop);
         let mut guard = if let Some(idle) = idle {
-            InvocationInstance(Some(idle.instance), Some(permit))
+            InvocationInstance::new(idle.instance, permit)
         } else {
             let startup = admission.acquire(&self.startup).await?;
             let runtime = self
@@ -99,33 +100,36 @@ impl InstancePool {
             let retained_execution = Arc::clone(&permit);
             // A timed-out/cancelled waiter never aborts blocking compilation.
             // The owned task keeps both permits until the runtime really ends.
-            tokio::spawn(async move {
-                let _startup = startup;
-                let (cancel, cancelled) = tokio::sync::watch::channel(false);
-                let startup = runtime.start_cancellable(config, cancelled);
-                tokio::pin!(startup);
-                let result = tokio::select! {
-                    result = &mut startup => result,
-                    () = send.closed() => {
-                        cancel.send_replace(true);
-                        // Cancellation interrupts guest startup but compilation
-                        // still owns its permits until the blocking job returns.
-                        startup.await
+            tokio::spawn(noctiforge_observability::scope_current(
+                async move {
+                    let _startup = startup;
+                    let (cancel, cancelled) = tokio::sync::watch::channel(false);
+                    let startup = runtime.start_cancellable(config, cancelled);
+                    tokio::pin!(startup);
+                    let result = tokio::select! {
+                        result = &mut startup => result,
+                        () = send.closed() => {
+                            cancel.send_replace(true);
+                            // Cancellation interrupts guest startup but compilation
+                            // still owns its permits until the blocking job returns.
+                            startup.await
+                        }
                     }
+                    .map(|instance| {
+                        InvocationInstance::new(instance, Arc::clone(&retained_execution))
+                    });
+                    // The transfer itself carries ownership. If the receiver drops
+                    // after send succeeds, its unconsumed guard still runs cleanup.
+                    let _ = send.send(result);
                 }
-                .map(|instance| {
-                    InvocationInstance(Some(instance), Some(Arc::clone(&retained_execution)))
-                });
-                // The transfer itself carries ownership. If the receiver drops
-                // after send succeeds, its unconsumed guard still runs cleanup.
-                let _ = send.send(result);
-            });
+                .instrument(tracing::Span::current()),
+            ));
             tokio::time::timeout(budget, receive)
                 .await
                 .map_err(|_| RuntimeError::Timeout("startup"))?
                 .map_err(|error| RuntimeError::Start(error.to_string()))??
         };
-        let result = if let Some(instance) = guard.0.as_mut() {
+        let result = if let Some(instance) = guard.instance.as_mut() {
             instance.invoke(payload).await
         } else {
             return Err(RuntimeError::Execution("Missing runtime instance".into()));
@@ -137,7 +141,7 @@ impl InstancePool {
             let count: usize = idle.values().map(Vec::len).sum();
             if !self.semaphore.is_closed()
                 && count < self.config.max_idle_instances
-                && let Some(instance) = guard.0.take()
+                && let Some(instance) = guard.instance.take()
             {
                 idle.entry(key).or_default().push(IdleInstance {
                     instance,
@@ -165,34 +169,70 @@ impl InstancePool {
         self.semaphore.close();
         drop(permits);
         let idle = std::mem::take(&mut *self.idle.lock().await);
-        let task = tokio::spawn(async move {
-            for instance in idle.into_values().flatten() {
-                if let Err(error) = instance.instance.stop().await {
-                    tracing::warn!(%error, "Failed to stop runtime instance during shutdown");
+        let task = tokio::spawn(noctiforge_observability::scope_current(
+            async move {
+                for instance in idle.into_values().flatten() {
+                    if instance.instance.stop().await.is_err() {
+                        tracing::warn!(
+                            event = "runtime.stop_failed",
+                            "Failed to stop runtime instance during shutdown"
+                        );
+                    }
                 }
             }
-        });
+            .instrument(tracing::Span::current()),
+        ));
         let _ = task.await;
     }
 }
 
 // Cancellation drops the invocation future, but still stops the checked-out instance.
-struct InvocationInstance(
-    Option<Box<dyn Instance>>,
-    Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
-);
+struct InvocationInstance {
+    instance: Option<Box<dyn Instance>>,
+    permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    invocation_id: Option<String>,
+    span: tracing::Span,
+}
 
 impl InvocationInstance {
-    async fn stop(&mut self) {
-        if let Some(instance) = self.0.take() {
-            let permit = self.1.take();
-            // Cleanup is owned even if its waiter is cancelled during stop.
-            let task = tokio::spawn(async move {
+    fn new(instance: Box<dyn Instance>, permit: Arc<tokio::sync::OwnedSemaphorePermit>) -> Self {
+        Self {
+            instance: Some(instance),
+            permit: Some(permit),
+            invocation_id: noctiforge_observability::current_id(),
+            span: tracing::Span::current(),
+        }
+    }
+
+    fn cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let instance = self.instance.take()?;
+        let permit = self.permit.take();
+        let id = self.invocation_id.clone();
+        let cleanup = async move {
+            let stop = async move {
                 let _permit = permit;
-                if let Err(error) = instance.stop().await {
-                    tracing::warn!(%error, "Failed to stop runtime instance");
+                if instance.stop().await.is_err() {
+                    tracing::warn!(
+                        event = "runtime.stop_failed",
+                        "Failed to stop runtime instance"
+                    );
                 }
-            });
+            };
+            // Drop may run outside the task-local scope when a future is cancelled.
+            if let Some(id) = id {
+                noctiforge_observability::scope(id, stop).await;
+            } else {
+                stop.await;
+            }
+        };
+        Some(tokio::spawn(noctiforge_observability::scope_current(
+            cleanup.instrument(self.span.clone()),
+        )))
+    }
+
+    async fn stop(&mut self) {
+        // Cleanup is owned even if its waiter is cancelled during stop.
+        if let Some(task) = self.cleanup() {
             let _ = task.await;
         }
     }
@@ -200,15 +240,8 @@ impl InvocationInstance {
 
 impl Drop for InvocationInstance {
     fn drop(&mut self) {
-        if let Some(instance) = self.0.take() {
-            let permit = self.1.take();
-            tokio::spawn(async move {
-                let _permit = permit;
-                if let Err(error) = instance.stop().await {
-                    tracing::warn!(%error, "Failed to stop cancelled runtime instance");
-                }
-            });
-        }
+        // Cancellation still retains capacity and attribution through cleanup.
+        drop(self.cleanup());
     }
 }
 
@@ -803,6 +836,115 @@ mod tests {
 
         assert_eq!(starts.load(Ordering::SeqCst), 2);
         assert_eq!(stops.load(Ordering::SeqCst), 2);
+        assert_eq!(pool.available_capacity(), 1);
+    }
+
+    type Observations = Arc<std::sync::Mutex<Vec<(&'static str, Option<String>)>>>;
+
+    struct ContextRuntime {
+        observations: Observations,
+        entered: Arc<tokio::sync::Notify>,
+        stopped: Arc<tokio::sync::Notify>,
+    }
+
+    struct ContextInstance {
+        observations: Observations,
+        entered: Arc<tokio::sync::Notify>,
+        stopped: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Runtime for ContextRuntime {
+        async fn start(&self, _config: RuntimeConfig) -> Result<Box<dyn Instance>, RuntimeError> {
+            self.observations
+                .lock()
+                .unwrap()
+                .push(("start", noctiforge_observability::current_id()));
+            Ok(Box::new(ContextInstance {
+                observations: Arc::clone(&self.observations),
+                entered: Arc::clone(&self.entered),
+                stopped: Arc::clone(&self.stopped),
+            }))
+        }
+    }
+
+    #[async_trait]
+    impl Instance for ContextInstance {
+        async fn invoke(&mut self, request: InvokeRequest) -> Result<InvokeResponse, RuntimeError> {
+            self.observations
+                .lock()
+                .unwrap()
+                .push(("invoke", noctiforge_observability::current_id()));
+            if request.payload == b"cancel" {
+                self.entered.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(output(request.payload))
+        }
+
+        async fn stop(self: Box<Self>) -> Result<(), RuntimeError> {
+            self.observations
+                .lock()
+                .unwrap()
+                .push(("stop", noctiforge_observability::current_id()));
+            self.stopped.notify_one();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn host_invocation_context_survives_startup_warm_reuse_and_cancelled_cleanup() {
+        let observations = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let stopped = Arc::new(tokio::sync::Notify::new());
+        let mut registry = RuntimeRegistry::default();
+        registry.register(
+            RuntimeKind::Wasm,
+            ContextRuntime {
+                observations: Arc::clone(&observations),
+                entered: Arc::clone(&entered),
+                stopped: Arc::clone(&stopped),
+            },
+        );
+        let pool = Arc::new(pool(registry));
+        let config = RuntimeConfig {
+            artifact: b"module".as_slice().into(),
+            limits: runtime_core::ExecutionLimits::default(),
+        };
+        for id in ["cold", "warm"] {
+            noctiforge_observability::scope(
+                id.into(),
+                pool.invoke(key("module"), config.clone(), request(b"ok")),
+            )
+            .await
+            .unwrap();
+        }
+        let task_pool = Arc::clone(&pool);
+        let task = tokio::spawn(noctiforge_observability::scope(
+            "cancelled".into(),
+            async move {
+                task_pool
+                    .invoke(key("module"), config, request(b"cancel"))
+                    .await
+            },
+        ));
+        entered.notified().await;
+        task.abort();
+        let _ = task.await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), stopped.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            *observations.lock().unwrap(),
+            vec![
+                ("start", Some("cold".into())),
+                ("invoke", Some("cold".into())),
+                ("invoke", Some("warm".into())),
+                ("invoke", Some("cancelled".into())),
+                ("stop", Some("cancelled".into())),
+            ]
+        );
         assert_eq!(pool.available_capacity(), 1);
     }
 }

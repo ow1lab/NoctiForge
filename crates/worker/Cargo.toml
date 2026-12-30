@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 artifact-core.workspace = true
+noctiforge-observability.workspace = true
+noctiforge-protocol.workspace = true
 color-eyre.workspace = true
 runtime-core.workspace = true
 thiserror.workspace = true
@@ -21,7 +23,6 @@ runtime-wasm.workspace = true
 tempfile.workspace = true
 wat.workspace = true
 async-trait.workspace = true
-noctiforge-protocol.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]

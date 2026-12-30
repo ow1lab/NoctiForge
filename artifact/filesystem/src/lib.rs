@@ -132,6 +132,17 @@ impl ArtifactRepository for FilesystemRepository {
 }
 
 impl FilesystemRepository {
+    /// Create/open durable storage before advertising server readiness.
+    ///
+    /// Unlike `new`, this eagerly initializes the database without publishing
+    /// any artifact or adding cache entries.
+    ///
+    /// # Errors
+    /// Returns storage or filesystem errors if initialization fails.
+    pub async fn initialize(&self) -> Result<(), ArtifactError> {
+        self.publications.initialize().await
+    }
+
     /// Opens a repository, recovering interrupted SQLite writes.
     ///
     /// Storage is created lazily on the first write. Legacy files are ignored.
@@ -144,5 +155,43 @@ impl FilesystemRepository {
         let publications = PublicationStore::open(root.clone()).await?;
         tracing::debug!(path = %root.display(), "Opened filesystem artifact repository");
         Ok(Self { publications })
+    }
+}
+
+#[cfg(test)]
+mod initialization_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[tokio::test]
+    async fn initialize_opens_storage_without_publishing_artifacts() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repository");
+        let repository = FilesystemRepository::new(root.clone()).await.unwrap();
+        assert!(!root.exists());
+        repository.initialize().await.unwrap();
+        repository.initialize().await.unwrap();
+        let connection =
+            rusqlite::Connection::open(root.join(PUBLICATION_PATH).join("artifacts.sqlite3"))
+                .unwrap();
+        let blobs: i64 = connection
+            .query_row("SELECT count(*) FROM blobs", [], |row| row.get(0))
+            .unwrap();
+        let manifests: i64 = connection
+            .query_row("SELECT count(*) FROM manifests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((blobs, manifests), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn initialize_rejects_an_unusable_storage_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("not-a-directory");
+        std::fs::write(&root, b"occupied").unwrap();
+        let result = FilesystemRepository::new(root).await;
+        if let Ok(repository) = result {
+            assert!(repository.initialize().await.is_err());
+        }
     }
 }

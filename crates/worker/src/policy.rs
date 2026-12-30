@@ -55,6 +55,8 @@ impl WorkerPolicy {
             defaults.response_bytes,
             defaults.request_bytes,
             defaults.table_elements,
+            defaults.guest_log_bytes,
+            defaults.guest_log_record_bytes,
             ceilings.memory_bytes,
             ceilings.response_bytes,
         ]

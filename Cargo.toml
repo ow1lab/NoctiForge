@@ -13,6 +13,7 @@ runtime-wasm = { path = "runtime/wasm" }
 artifact-core = { path = "artifact/core" }
 artifact-remote = { path = "artifact/remote" }
 filesystem = { path = "artifact/filesystem" }
+noctiforge-observability = { path = "crates/observability" }
 noctiforge-protocol = { path = "crates/protocol" }
 worker = { path = "crates/worker" }
 scheduler = { path = "crates/scheduler" }
@@ -22,9 +23,13 @@ bytes = "1.12"
 clap = "4.6"
 color-eyre = "0.6"
 hex = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 prost = "0.14"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = "1.0"
+serde_json = "1.0"
 serde_yaml = "0.9"
 sha2 = "0.11"
 tempfile = "3.27.0"
@@ -39,6 +44,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio-stream = "0.1"
 wasmtime = "50.0.2"
 wasmtime-wasi = { version = "50.0.2", default-features = false }
+uuid = { version = "1", features = ["v4"] }
 wat = "1.263.0"
 zstd = "0.14"
 

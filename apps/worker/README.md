@@ -23,6 +23,7 @@ cargo run -p noctiforge-worker -- \
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:50052` | gRPC socket address |
+| `--health-listen` | `127.0.0.1:51052` | Loopback-only HTTP `/healthz` and `/readyz` listener |
 | `--storage-path` | `/var/lib/noctiforge/artifact` | Writable filesystem repository/cache |
 | `--resource-policy` | unset | Operator YAML resource policy; omitted fields use safe built-in defaults |
 | `--remote` | unset | Optional `http://` or `https://` artifact endpoint |
@@ -91,9 +92,11 @@ In another shell, from the workspace root:
 
 ```sh
 DIGEST='<manifest digest printed by import>'
+# Requires grpcurl and uuidgen. Use a fresh ID for each call.
+INVOCATION_ID=$(uuidgen)
 # Protobuf JSON encodes bytes as base64; e30= is the payload {}.
 grpcurl -plaintext -import-path proto -proto worker/v0/worker.proto \
-  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"manual-1"}}}' \
+  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"'"$INVOCATION_ID"'"}}}' \
   127.0.0.1:50052 noctiforge.worker.v0.WorkerService/Invoke
 ```
 
@@ -122,8 +125,14 @@ cached manifest and blob remain executable. An uncached artifact with an
 unavailable required remote returns `UNAVAILABLE`. Without a remote, a local
 miss returns `NOT_FOUND`.
 
-Malformed digests, absent invocation messages, and malformed resource declarations
-return `INVALID_ARGUMENT`. Unsupported runtimes/features and declarations above
+Supply a fresh UUID Invocation ID for each call; Core preserves it and rejects
+missing/empty/malformed IDs before execution. CLI `invoke` generates its own ID.
+All invocation-related JSON logs carry that ID, with `log_kind=system|guest`.
+Guest prints join the same stderr log stream with configurable output limits.
+See [observability](../../docs/observability.md) for health semantics and log safety.
+
+Malformed digests, absent invocation messages, missing/malformed Invocation IDs,
+and malformed resource declarations return `INVALID_ARGUMENT`. Unsupported runtimes/features and declarations above
 Worker ceilings return `FAILED_PRECONDITION`. Artifact/envelope size and guest
 memory/table/fuel exhaustion return `RESOURCE_EXHAUSTED`; unexpected execution
 errors return a sanitized `INTERNAL`.

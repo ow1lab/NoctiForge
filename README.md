@@ -137,7 +137,8 @@ cargo run -p noctiforge-worker -- --listen 127.0.0.1:50052 \
 cargo run -p noctiforge-worker -- --listen 127.0.0.1:50054 \
   --storage-path ./cluster/worker-2 --remote http://127.0.0.1:50051 \
   --scheduler-endpoint http://127.0.0.1:50053 --worker-id worker-2 \
-  --advertise-endpoint http://127.0.0.1:50054 --max-concurrency 2
+  --advertise-endpoint http://127.0.0.1:50054 --max-concurrency 2 \
+  --health-listen 127.0.0.1:51054
 ```
 
 Import an ABI-compatible WASM function and publish its manifest and blob:
@@ -146,10 +147,11 @@ Import an ABI-compatible WASM function and publish its manifest and blob:
 cargo run -p cli -- import ./function.wasm
 DIGEST='<manifest digest printed by import>'
 cargo run -p cli -- push "$DIGEST" --remote http://127.0.0.1:50051
-# Protobuf JSON bytes are base64: e30= is {}.
+# Requires grpcurl and uuidgen. Protobuf JSON bytes are base64: e30= is {}.
+INVOCATION_ID=$(uuidgen)
 grpcurl -plaintext -max-time 10 -import-path proto \
   -proto scheduler/v0/scheduler.proto \
-  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"cluster-1"}}}' \
+  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"'"$INVOCATION_ID"'"}}}' \
   127.0.0.1:50053 noctiforge.scheduler.v0.SchedulerService/Invoke
 ```
 
@@ -157,6 +159,11 @@ Repeat requests or run them in parallel to exercise balancing. Direct worker
 invocation on ports 50052/50054 still works, and CLI `invoke` still executes locally
 without requiring a scheduler. The scheduler reuses the existing invocation
 messages and worker client; there is no server reflection.
+Use a fresh UUID Invocation ID for each request; Core requires and preserves it,
+while CLI `invoke` generates one automatically. Core JSON logs correlate system
+operations and guest prints by that ID. Loopback HTTP `/healthz` and `/readyz`
+provide independent liveness/readiness checks; see
+[observability](docs/observability.md) for ports, semantics and log-safety details.
 
 ### Selection, leases, and capacity
 

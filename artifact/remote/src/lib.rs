@@ -75,6 +75,20 @@ impl RemoteRepository {
     }
 }
 
+/// Invocation correlation is transport metadata, not artifact identity or SDK data.
+fn correlated<T>(message: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    if let Some(id) = noctiforge_observability::current_id()
+        .filter(|id| noctiforge_observability::validate_id(id))
+        && let Ok(value) = id.parse()
+    {
+        request
+            .metadata_mut()
+            .insert("x-noctiforge-invocation-id", value);
+    }
+    request
+}
+
 fn remote_error(error: impl std::fmt::Display) -> ArtifactError {
     ArtifactError::Remote(error.to_string())
 }
@@ -179,9 +193,9 @@ impl ArtifactRepository for RemoteRepository {
             .client()?
             // Bytes field key + varint length, with room for envelope overhead.
             .max_decoding_message_size(max_bytes.saturating_add(16))
-            .get_blob(GetBlobRequest {
+            .get_blob(correlated(GetBlobRequest {
                 digest: digest.to_string(),
-            })
+            }))
             .await
             .map_err(|error| read_error(error, *digest))?
             .into_inner();
@@ -220,9 +234,9 @@ impl ArtifactRepository for RemoteRepository {
         let response = self
             .client()?
             .max_decoding_message_size(limits.manifest_bytes.saturating_add(16))
-            .get_manifest(GetManifestRequest {
+            .get_manifest(correlated(GetManifestRequest {
                 digest: digest.to_string(),
-            })
+            }))
             .await
             .map_err(|error| read_error(error, *digest))?
             .into_inner();
@@ -240,6 +254,29 @@ impl ArtifactRepository for RemoteRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn artifact_correlation_metadata_is_optional_and_preserved() {
+        let plain = correlated(GetBlobRequest {
+            digest: String::new(),
+        });
+        assert!(!plain.metadata().contains_key("x-noctiforge-invocation-id"));
+        let id = noctiforge_observability::new_id();
+        noctiforge_observability::scope(id.clone(), async {
+            let request = correlated(GetManifestRequest {
+                digest: String::new(),
+            });
+            assert_eq!(
+                request
+                    .metadata()
+                    .get("x-noctiforge-invocation-id")
+                    .and_then(|value| value.to_str().ok()),
+                Some(id.as_str())
+            );
+        })
+        .await;
+        assert!(noctiforge_observability::current_id().is_none());
+    }
 
     #[test]
     fn endpoints_require_explicit_http_or_https_scheme() {

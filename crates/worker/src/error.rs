@@ -4,6 +4,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum WorkerError {
+    #[error("A valid UUID Invocation ID is required")]
+    InvalidInvocationId,
+
     #[error(transparent)]
     Artifact(#[from] ArtifactError),
 

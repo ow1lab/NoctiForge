@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use tokio::time::Instant;
+use tracing::Instrument;
 
 use super::InstancePool;
 
@@ -28,13 +29,19 @@ impl InstancePool {
         }
         // Once removed from idle storage, cleanup owns the whole batch even if
         // the maintenance caller is cancelled while one instance is stopping.
-        let task = tokio::spawn(async move {
-            for idle in expired {
-                if let Err(error) = idle.instance.stop().await {
-                    tracing::warn!(%error, "Failed to stop idle instance");
+        let task = tokio::spawn(noctiforge_observability::scope_current(
+            async move {
+                for idle in expired {
+                    if idle.instance.stop().await.is_err() {
+                        tracing::warn!(
+                            event = "runtime.stop_failed",
+                            "Failed to stop idle instance"
+                        );
+                    }
                 }
             }
-        });
+            .instrument(tracing::Span::current()),
+        ));
         let _ = task.await;
     }
 

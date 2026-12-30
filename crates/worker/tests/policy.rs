@@ -75,7 +75,10 @@ const GUEST: &str = r#"(module
 fn request() -> InvokeRequest {
     InvokeRequest {
         payload: vec![],
-        context: None,
+        context: Some(runtime_core::Context {
+            invocation_id: noctiforge_observability::new_id(),
+            ..Default::default()
+        }),
     }
 }
 
@@ -319,11 +322,11 @@ async fn artifact_cannot_increase_worker_ceiling_and_rejection_recovers_capacity
 #[tokio::test]
 async fn complete_request_is_bounded_before_guest_allocation() {
     let mut policy = WorkerPolicy::default();
-    policy.defaults.request_bytes = 4;
+    policy.defaults.request_bytes = prost::Message::encoded_len(&request());
     let (worker, artifact, _dir) = setup(GUEST, None, policy).await;
     let oversized = InvokeRequest {
         payload: vec![0; 4],
-        context: None,
+        ..request()
     };
     assert!(matches!(
         worker.invoke(artifact.clone(), oversized).await,

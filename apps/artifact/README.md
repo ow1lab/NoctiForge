@@ -18,6 +18,8 @@ cargo run -p artifact -- \
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:50051` | gRPC socket address |
+| `--health-listen` | `127.0.0.1:51051` | Loopback-only HTTP `/healthz` and `/readyz` listener |
+| `--shutdown-timeout-seconds` | `30` | Positive grace period for draining requests |
 | `--storage-path` | `/var/lib/noctiforge/artifact` | Filesystem repository for blobs and manifests |
 | `--manifest-bytes` | `65536` (64 KiB) | Maximum actual serialized manifest length in bytes |
 | `--blob-bytes` | `16777216` (16 MiB) | Maximum actual stored blob length in bytes, compressed or raw |
@@ -29,6 +31,14 @@ logs; use `cargo run -p artifact -- --help` for command help.
 The listener is **plaintext and unauthenticated**. Keep it on loopback or a
 trusted network, or protect it with an authenticated TLS proxy. Do not expose it
 publicly as configured. No server reflection is enabled.
+
+The server initializes its SQLite store before serving. `/healthz` reports process
+liveness; `/readyz` reports initialized storage and an accepting service, not a
+guarantee about future disk I/O or the existence of an artifact. SIGINT/SIGTERM
+revoke readiness before bounded request draining. JSON stderr logs preserve
+Invocation IDs supplied by Worker artifact reads; standalone artifact operations
+do not need an Invocation ID. See [observability](../../docs/observability.md) for
+the shared probe and correlation contract.
 
 ## Publish and consume artifacts
 

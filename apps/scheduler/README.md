@@ -21,6 +21,7 @@ cargo run -p noctiforge-scheduler -- --listen 127.0.0.1:50053
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--listen` | `127.0.0.1:50053` | gRPC socket address |
+| `--health-listen` | `127.0.0.1:51053` | Loopback-only HTTP `/healthz` and `/readyz` listener |
 | `--heartbeat-timeout-seconds` | `15` | Worker lease duration |
 | `--cleanup-interval-seconds` | `5` | Expired-registration cleanup interval |
 | `--invocation-timeout-seconds` | `30` | Maximum forwarded invocation duration |
@@ -66,10 +67,11 @@ The CLI requires write access to `/var/lib/noctiforge/cli`:
 DIGEST=$(cargo run -p cli -- import ./function.wasm)
 cargo run -p cli -- push "$DIGEST" --remote http://127.0.0.1:50051
 
-# Requires grpcurl; e30= is the base64 encoding of {}.
+# Requires grpcurl and uuidgen; e30= is the base64 encoding of {}.
+INVOCATION_ID=$(uuidgen)
 grpcurl -plaintext -max-time 10 -import-path proto \
   -proto scheduler/v0/scheduler.proto \
-  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"manual-1"}}}' \
+  -d '{"digest":"'"$DIGEST"'","invocation":{"payload":"e30=","context":{"invocationId":"'"$INVOCATION_ID"'"}}}' \
   127.0.0.1:50053 noctiforge.scheduler.v0.SchedulerService/Invoke
 ```
 
@@ -78,6 +80,11 @@ The protocol is defined in
 No server reflection is enabled. Responses preserve worker output or
 function-level problems; output bytes use base64 in Protobuf JSON.
 CLI `invoke` still executes locally and does not use this service.
+Supply a fresh UUID Invocation ID for each call. Missing/malformed IDs are rejected
+before reserving a worker. The scheduler preserves the ID across dispatch and
+correlates selected-worker, duration and outcome events. Readiness requires a
+live worker, but not spare capacity; registration remains available while
+invocation readiness is false. See [observability](../../docs/observability.md).
 
 ## Routing and failure behavior
 

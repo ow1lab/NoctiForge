@@ -8,6 +8,9 @@ use worker::config::PoolConfig;
 pub struct Config {
     #[arg(long, default_value = "127.0.0.1:50052")]
     pub listen: SocketAddr,
+    /// Independent loopback-only operational HTTP listener.
+    #[arg(long, default_value = "127.0.0.1:51052")]
+    pub health_listen: SocketAddr,
     #[arg(long, default_value = "/var/lib/noctiforge/artifact")]
     pub storage_path: PathBuf,
     /// Operator-owned YAML resource policy; omitted fields use safe defaults.

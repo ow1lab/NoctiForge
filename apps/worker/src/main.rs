@@ -87,22 +87,18 @@ async fn shutdown_signal() {
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let config = config::Config::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
-                .from_env_lossy(),
-        )
-        .with_writer(std::io::stderr)
-        .try_init()
+    noctiforge_observability::init("worker")
         .map_err(|error| color_eyre::eyre::eyre!("Logging initialization failed: {error}"))?;
     let registration = if let Some(endpoint) = &config.scheduler_endpoint {
         let worker_id = config
             .worker_id
             .clone()
-            .filter(|id| !id.is_empty())
+            .filter(|id| {
+                !id.is_empty() && id.len() <= 128
+                    && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            })
             .ok_or_else(|| {
-                color_eyre::eyre::eyre!("--worker-id is required with scheduler connectivity")
+                color_eyre::eyre::eyre!("--worker-id must contain 1–128 ASCII letters, digits, '.', '_' or '-' with scheduler connectivity")
             })?;
         let advertised = config.advertise_endpoint.clone().ok_or_else(|| {
             color_eyre::eyre::eyre!("--advertise-endpoint is required with scheduler connectivity")
@@ -124,7 +120,9 @@ async fn main() -> color_eyre::Result<()> {
     } else {
         worker::WorkerPolicy::default()
     };
-    let local = Arc::new(FilesystemRepository::new(config.storage_path.clone()).await?);
+    let local = FilesystemRepository::new(config.storage_path.clone()).await?;
+    local.initialize().await?;
+    let local = Arc::new(local);
     let pool_config = config.pool()?;
     let remote = config
         .remote
@@ -141,6 +139,9 @@ async fn main() -> color_eyre::Result<()> {
         policy,
     )?);
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    let health =
+        noctiforge_observability::health::HealthServer::bind(config.health_listen, || true).await?;
+    tracing::info!(address = %health.local_addr(), "Worker health server listening");
     tracing::info!(address = %listener.local_addr()?, "Worker server listening");
     let (stop_registration, stopped) = tokio::sync::watch::channel(false);
     let registration_task = registration
@@ -152,14 +153,17 @@ async fn main() -> color_eyre::Result<()> {
         Duration::from_secs(config.shutdown_timeout_seconds),
         async {
             shutdown_signal().await;
+            health.mark_not_ready();
             stop_registration.send_replace(true);
         },
     )
     .await;
+    health.mark_not_ready();
     stop_registration.send_replace(true);
     if let Some(task) = registration_task {
         let _ = task.await;
     }
+    health.shutdown().await?;
     result?;
     Ok(())
 }

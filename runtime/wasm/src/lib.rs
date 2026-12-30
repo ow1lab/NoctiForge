@@ -1,8 +1,10 @@
 mod features;
+mod guest_logs;
 
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use guest_logs::GuestLogs;
 use prost::Message;
 use runtime_core::{
     ExecutionLimits, Instance, InvokeRequest, InvokeResponse, Runtime, RuntimeConfig, RuntimeError,
@@ -34,6 +36,7 @@ impl Default for WasmEngine {
 pub struct WasmInstance {
     store: Mutex<Store<StoreData>>,
     limits: ExecutionLimits,
+    logs: GuestLogs,
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
     run: TypedFunc<(u32, u32), u64>,
@@ -120,6 +123,19 @@ async fn startup_cancelled(cancelled: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+async fn compile(engine: Engine, artifact: bytes::Bytes) -> Result<Module, RuntimeError> {
+    let compilation = noctiforge_observability::scope_current(async move {
+        features::check(&artifact)?;
+        Module::new(&engine, artifact).map_err(|error| RuntimeError::Start(error.to_string()))
+    });
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| tokio::runtime::Handle::current().block_on(compilation))
+    })
+    .await
+    .map_err(|error| RuntimeError::Start(error.to_string()))?
+}
+
 impl WasmEngine {
     async fn start_inner(
         &self,
@@ -138,18 +154,9 @@ impl WasmEngine {
             .ok_or_else(|| {
                 RuntimeError::InvalidPolicy("startup timeout is unrepresentable".into())
             })?;
-        let engine_owned = engine.clone();
-        let artifact = config.artifact;
-        // The pool owns this startup future and its permits until completion, even
-        // after its caller leaves. Await compilation: dropping its JoinHandle on a
-        // timeout would release capacity while blocking work was still running.
-        let module = tokio::task::spawn_blocking(move || {
-            features::check(&artifact)?;
-            Module::new(&engine_owned, artifact)
-                .map_err(|error| RuntimeError::Start(error.to_string()))
-        })
-        .await
-        .map_err(|error| RuntimeError::Start(error.to_string()))??;
+        // Await blocking work even after caller cancellation: its pool permits
+        // must remain owned until compilation actually finishes.
+        let module = compile(engine.clone(), config.artifact).await?;
         if *cancelled.borrow() || Instant::now() >= deadline {
             return Err(RuntimeError::Timeout("startup"));
         }
@@ -161,10 +168,15 @@ impl WasmEngine {
         wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx: &mut StoreData| &mut ctx.wasi)
             .map_err(|e| RuntimeError::Start(e.to_string()))?;
         // No inherited environment, stdio, or preopened host directories.
+        let logs = GuestLogs::new(&config.limits);
+        let _flush_logs = logs.flush_guard();
         let mut store = Store::new(
             engine,
             StoreData {
-                wasi: WasiCtxBuilder::new().build_p1(),
+                wasi: WasiCtxBuilder::new()
+                    .stdout(logs.stream(false))
+                    .stderr(logs.stream(true))
+                    .build_p1(),
                 memory_bytes: config.limits.memory_bytes,
                 table_elements: config.limits.table_elements,
                 exhausted: false,
@@ -218,6 +230,7 @@ impl WasmEngine {
         Ok(Box::new(WasmInstance {
             store: Mutex::new(store),
             limits: config.limits,
+            logs,
             memory,
             alloc,
             run,
@@ -245,6 +258,7 @@ impl Runtime for WasmEngine {
 #[async_trait]
 impl Instance for WasmInstance {
     async fn invoke(&mut self, payload: InvokeRequest) -> Result<InvokeResponse, RuntimeError> {
+        let _flush_logs = self.logs.invocation(&self.limits);
         let store = self
             .store
             .get_mut()
@@ -557,6 +571,14 @@ mod tests {
     async fn rejects_invalid_runtime_allowances_without_panicking() {
         let source = guest(&[]);
         for limits in [
+            ExecutionLimits {
+                guest_log_bytes: 0,
+                ..Default::default()
+            },
+            ExecutionLimits {
+                guest_log_record_bytes: 0,
+                ..Default::default()
+            },
             ExecutionLimits {
                 handler_fuel: 0,
                 ..Default::default()

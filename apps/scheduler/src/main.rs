@@ -19,18 +19,18 @@ async fn shutdown_signal() {
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let config = config::Config::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
-                .from_env_lossy(),
-        )
-        .with_writer(std::io::stderr)
-        .try_init()
+    noctiforge_observability::init("scheduler")
         .map_err(|error| color_eyre::eyre::eyre!("Logging initialization failed: {error}"))?;
     let timeout = Duration::from_secs(config.heartbeat_timeout_seconds);
     let registry = service::Workers::new(timeout);
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    let health_registry = Arc::clone(&registry);
+    let health =
+        noctiforge_observability::health::HealthServer::bind(config.health_listen, move || {
+            health_registry.has_live_workers()
+        })
+        .await?;
+    tracing::info!(address = %health.local_addr(), "Scheduler health server listening");
     tracing::info!(address = %listener.local_addr()?, "Scheduler server listening");
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tonic::transport::Server::builder()
@@ -48,25 +48,28 @@ async fn main() -> color_eyre::Result<()> {
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
             let _ = stopped.await;
         });
-    tokio::pin!(server);
+    let mut server = Box::pin(server);
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
     let mut cleanup = tokio::time::interval(Duration::from_secs(config.cleanup_interval_seconds));
-    loop {
+    let result = loop {
         tokio::select! {
-            result = &mut server => { result?; break; }
+            result = &mut server => break result,
             () = &mut shutdown => {
+                health.mark_not_ready();
                 let _ = stop.send(());
-                if let Ok(result) = tokio::time::timeout(Duration::from_secs(config.shutdown_timeout_seconds), &mut server).await {
-                    result?;
-                } else {
-                    tracing::warn!("Scheduler drain period expired");
-                }
-                break;
+                break tokio::time::timeout(Duration::from_secs(config.shutdown_timeout_seconds), &mut server)
+                    .await.unwrap_or_else(|_| {
+                        tracing::warn!("Scheduler drain period expired");
+                        Ok(())
+                    });
             }
             _ = cleanup.tick() => registry.expire(),
         }
-    }
+    };
+    drop(server);
+    health.shutdown().await?;
+    result?;
     Ok(())
 }
 

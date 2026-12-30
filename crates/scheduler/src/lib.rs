@@ -76,9 +76,15 @@ impl<C> Registry<C> {
     }
     /// Replace a worker session. Session identifiers must be unique across restarts.
     /// # Errors
-    /// Rejects empty identifiers, runtimes, or invalid capacity.
+    /// Rejects worker IDs outside 1–128 ASCII alphanumeric/`._-` bytes,
+    /// empty sessions or runtimes, and invalid capacity.
     pub fn register(&self, worker: Worker<C>) -> Result<(), Error> {
         if worker.id.is_empty()
+            || worker.id.len() > 128
+            || !worker
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
             || worker.session.is_empty()
             || worker.runtimes.is_empty()
             || worker.runtimes.iter().any(String::is_empty)
@@ -87,7 +93,11 @@ impl<C> Registry<C> {
         {
             return Err(Error::Invalid);
         }
-        self.lock().entries.insert(
+        let worker_id = worker.id.clone();
+        let maximum = worker.maximum;
+        let available = worker.available;
+        let mut state = self.lock();
+        state.entries.insert(
             worker.id.clone(),
             Entry {
                 worker,
@@ -95,6 +105,14 @@ impl<C> Registry<C> {
                 heartbeat: Instant::now(),
                 selected: 0,
             },
+        );
+        drop(state);
+        tracing::info!(
+            event = "worker_registered",
+            %worker_id,
+            max_concurrency = maximum,
+            available_capacity = available,
+            "Worker registered"
         );
         Ok(())
     }
@@ -130,12 +148,35 @@ impl<C> Registry<C> {
         }
         state.entries.remove(id);
         drop(state);
+        tracing::info!(
+            event = "worker_unregistered",
+            worker_id = id,
+            "Worker unregistered"
+        );
         Ok(())
     }
-    pub fn expire(&self) {
+    /// Readiness checks live sessions, regardless of available capacity, without reserving work.
+    #[must_use]
+    pub fn has_live_workers(&self) -> bool {
         self.lock()
             .entries
-            .retain(|_, e| e.heartbeat.elapsed() < self.timeout);
+            .values()
+            .any(|entry| entry.heartbeat.elapsed() < self.timeout)
+    }
+
+    pub fn expire(&self) {
+        let mut expired = Vec::new();
+        self.lock().entries.retain(|id, entry| {
+            let live = entry.heartbeat.elapsed() < self.timeout;
+            if !live {
+                expired.push(id.clone());
+            }
+            live
+        });
+        // Never hold the registry lock while a subscriber writes diagnostics.
+        for id in expired {
+            tracing::info!(event = "worker_expired", worker_id = %id, "Worker session expired");
+        }
     }
 }
 impl<C: Clone> Registry<C> {
