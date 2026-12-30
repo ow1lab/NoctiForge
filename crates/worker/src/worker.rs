@@ -3,6 +3,7 @@ use std::{future::Future, io::Read, sync::Arc, time::Duration};
 use artifact_core::{ArtifactError, ArtifactReadLimits, ArtifactRepository, Digest};
 use prost::Message;
 use runtime_core::{InvokeRequest, InvokeResponse, RuntimeError, RuntimeKind};
+use tracing::Instrument;
 
 use crate::{
     error::WorkerError,
@@ -96,21 +97,45 @@ impl Worker {
     ///
     /// # Errors
     /// Returns typed repository, policy, resource, timeout, and runtime failures.
-    #[tracing::instrument(level = "debug", skip_all, fields(%artifact))]
     pub async fn invoke(
         &self,
         artifact: Digest,
         request: InvokeRequest,
     ) -> Result<InvokeResponse, WorkerError> {
-        let mut shutdown = self.shutdown.subscribe();
-        if *shutdown.borrow() {
-            return Err(WorkerError::ShuttingDown);
-        }
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => Err(WorkerError::ShuttingDown),
-            result = self.invoke_inner(artifact, request) => result,
-        }
+        let id = request
+            .context
+            .as_ref()
+            .map(|context| context.invocation_id.as_str())
+            .filter(|id| noctiforge_observability::validate_id(id))
+            .ok_or(WorkerError::InvalidInvocationId)?
+            .to_owned();
+        noctiforge_observability::scope(id, async {
+            let mut operation = noctiforge_observability::Operation::new("worker.execute");
+            tracing::info!(%artifact, "Worker invocation started");
+            let mut shutdown = self.shutdown.subscribe();
+            let result = if *shutdown.borrow() {
+                Err(WorkerError::ShuttingDown)
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => Err(WorkerError::ShuttingDown),
+                    result = self.invoke_inner(artifact, request) => result,
+                }
+            };
+            let outcome = match &result {
+                Ok(response) if matches!(response.result, Some(noctiforge_protocol::invocation::invoke_response::Result::Problem(_))) => "function_problem",
+                Ok(_) => "success",
+                Err(error) => {
+                    tracing::warn!(%artifact, category = ?error.category(), "Worker invocation failed");
+                    match error.category() {
+                        crate::FailureCategory::DeadlineExceeded => "deadline_exceeded",
+                        _ => "failure",
+                    }
+                }
+            };
+            operation.finish(outcome);
+            result
+        }.instrument(tracing::info_span!("worker_invoke", artifact_digest = %artifact))).await
     }
 
     async fn invoke_inner(
@@ -125,6 +150,26 @@ impl Worker {
         let mut admission = Admission::new(self.policy.admission_timeout);
         let preparation: artifact_core::WorkLease =
             Arc::new(admission.acquire(&self.preparations).await?);
+        let mut resolution = noctiforge_observability::Operation::new("artifact.resolve");
+        tracing::info!(%artifact, "Resolving invocation artifact");
+        let resolved = self.prepare(artifact, preparation).await;
+        resolution.finish(if resolved.is_ok() {
+            "success"
+        } else {
+            "failure"
+        });
+        let (key, config) = resolved?;
+        Ok(self
+            .pool
+            .invoke_admitted(key, config, request, &mut admission)
+            .await?)
+    }
+
+    async fn prepare(
+        &self,
+        artifact: Digest,
+        preparation: artifact_core::WorkLease,
+    ) -> Result<(PoolKey, runtime_core::RuntimeConfig), WorkerError> {
         let read_limits = ArtifactReadLimits {
             manifest_bytes: self.policy.manifest_bytes,
             blob_bytes: self.policy.blob_bytes,
@@ -172,7 +217,9 @@ impl Worker {
         let blob = if metadata.main.media_type == "application/wasm+zstd" {
             // Ownership moves into the blocking job. Dropping this request or its
             // JoinHandle cannot free preparation capacity while decoding continues.
+            let span = tracing::Span::current();
             tokio::task::spawn_blocking(move || {
+                let _entered = span.enter();
                 let _preparation = preparation;
                 let decoder = zstd::stream::read::Decoder::new(blob.as_ref()).map_err(|error| {
                     RuntimeError::Start(format!("artifact decompression: {error}"))
@@ -207,18 +254,13 @@ impl Worker {
             },
             artifact,
         };
-        Ok(self
-            .pool
-            .invoke_admitted(
-                key,
-                runtime_core::RuntimeConfig {
-                    artifact: blob,
-                    limits,
-                },
-                request,
-                &mut admission,
-            )
-            .await?)
+        Ok((
+            key,
+            runtime_core::RuntimeConfig {
+                artifact: blob,
+                limits,
+            },
+        ))
     }
 }
 

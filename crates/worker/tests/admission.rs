@@ -265,7 +265,10 @@ impl Runtime for Echo {
 fn request() -> InvokeRequest {
     InvokeRequest {
         payload: vec![],
-        context: None,
+        context: Some(runtime_core::Context {
+            invocation_id: noctiforge_observability::new_id(),
+            ..Default::default()
+        }),
     }
 }
 fn setup(

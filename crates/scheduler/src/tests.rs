@@ -102,3 +102,52 @@ fn concurrent_reservations_are_atomic() -> Result<(), Error> {
     assert!(registry.reserve(None).is_ok());
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn readiness_checks_live_sessions_without_reserving_capacity() -> Result<(), Error> {
+    let registry = Registry::new(Duration::from_secs(10));
+    assert!(!registry.has_live_workers());
+    registry.register(worker("a", "1", 1, 1))?;
+    for _ in 0..3 {
+        assert!(registry.has_live_workers());
+    }
+    let reservation = registry.reserve(None)?;
+    assert!(registry.has_live_workers());
+    assert!(matches!(registry.reserve(None), Err(Error::Exhausted)));
+    drop(reservation);
+    registry.heartbeat("a", "1", 0)?;
+    assert!(registry.has_live_workers());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(!registry.has_live_workers());
+    // Readiness does not prune sessions; expiration remains an explicit operation.
+    registry.unregister("a", "1")?;
+    registry.register(worker("b", "2", 1, 1))?;
+    assert!(registry.has_live_workers());
+    registry.unregister("b", "2")?;
+    assert!(!registry.has_live_workers());
+    Ok(())
+}
+
+#[test]
+fn registration_rejects_unsafe_worker_ids_before_insertion() -> Result<(), Error> {
+    let registry = Registry::new(Duration::from_secs(10));
+    for id in [
+        String::new(),
+        "worker\nsecret".into(),
+        "https://user:password@host".into(),
+        "wörker".into(),
+        "x".repeat(129),
+    ] {
+        assert_eq!(
+            registry.register(worker(&id, "session", 1, 1)),
+            Err(Error::Invalid)
+        );
+        assert!(!registry.has_live_workers());
+    }
+    let longest = "x".repeat(128);
+    for id in ["Worker-01.example_local", &longest] {
+        registry.register(worker(id, "session", 1, 1))?;
+        registry.unregister(id, "session")?;
+    }
+    Ok(())
+}

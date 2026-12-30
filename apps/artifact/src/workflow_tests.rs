@@ -109,7 +109,10 @@ async fn upload_clean_download_invoke_and_invoke_offline() {
             digest,
             InvokeRequest {
                 payload: b"{}".to_vec(),
-                context: None,
+                context: Some(runtime_core::Context {
+                    invocation_id: noctiforge_observability::new_id(),
+                    ..Default::default()
+                }),
             },
         )
         .await
@@ -140,7 +143,10 @@ async fn upload_clean_download_invoke_and_invoke_offline() {
                 digest,
                 InvokeRequest {
                     payload: b"{}".to_vec(),
-                    context: None,
+                    context: Some(runtime_core::Context {
+                        invocation_id: noctiforge_observability::new_id(),
+                        ..Default::default()
+                    }),
                 },
             )
             .await

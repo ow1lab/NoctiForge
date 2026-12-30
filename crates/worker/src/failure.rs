@@ -37,7 +37,8 @@ impl WorkerError {
             Self::Runtime(RuntimeError::Timeout(_)) | Self::Artifact(ArtifactError::Timeout) => {
                 FailureCategory::DeadlineExceeded
             }
-            Self::Runtime(RuntimeError::InvalidPolicy(_))
+            Self::InvalidInvocationId
+            | Self::Runtime(RuntimeError::InvalidPolicy(_))
             | Self::Artifact(
                 ArtifactError::InvalidResources(_)
                 | ArtifactError::MalformedManifest
@@ -51,6 +52,9 @@ impl WorkerError {
     #[must_use]
     pub fn public_message(&self) -> String {
         match self {
+            Self::InvalidInvocationId => {
+                "INVALID_ARGUMENT: a valid UUID Invocation ID is required".into()
+            }
             Self::Runtime(RuntimeError::UnsupportedFeature(feature)) => {
                 format!("FAILED_PRECONDITION: unsupported runtime feature: {feature}")
             }

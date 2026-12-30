@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+noctiforge-observability.workspace = true
 artifact-core.workspace = true
 artifact-remote.workspace = true
 bytes.workspace = true
@@ -18,7 +19,6 @@ serde_yaml.workspace = true
 tokio = { workspace = true, features = ["full"] }
 worker.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]

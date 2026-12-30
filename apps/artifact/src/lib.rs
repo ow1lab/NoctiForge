@@ -73,6 +73,23 @@ impl Artifact {
     }
 }
 
+/// Standalone artifact reads need no invocation. When supplied, correlation
+/// metadata must be valid; it never becomes part of an artifact's identity.
+fn invocation_id<T>(request: &Request<T>) -> Result<Option<String>, Status> {
+    request
+        .metadata()
+        .get("x-noctiforge-invocation-id")
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .filter(|id| noctiforge_observability::validate_id(id))
+                .map(str::to_owned)
+                .ok_or_else(|| Status::invalid_argument("Invalid Invocation ID metadata"))
+        })
+        .transpose()
+}
+
 #[tonic::async_trait]
 impl ArtifactService for Artifact {
     #[tracing::instrument(level = "debug", skip_all)]
@@ -121,29 +138,42 @@ impl ArtifactService for Artifact {
         &self,
         request: Request<GetBlobRequest>,
     ) -> Result<Response<GetBlobResponse>, Status> {
-        let request = request.into_inner();
+        let id = invocation_id(&request)?;
+        let read = async {
+            let mut operation = noctiforge_observability::Operation::new("artifact.get_blob");
+            let result = async {
+                let request = request.into_inner();
+                let digest: Digest = request
+                    .digest
+                    .parse()
+                    .map_err(|err: ArtifactError| Status::invalid_argument(err.to_string()))?;
+                tracing::debug!(%digest, "Looking up requested blob");
+                let content = self
+                    .repository
+                    .get_blob_bounded(&digest, self.limits.blob_bytes)
+                    .await
+                    .map_err(|err| match err {
+                        ArtifactError::NotFound(_) => Status::not_found("Artifact not found"),
+                        ArtifactError::ResourceExhausted(_) => {
+                            Status::resource_exhausted("stored artifact size limit exceeded")
+                        }
+                        _ => Status::internal("Artifact read failed"),
+                    })?;
 
-        let digest: Digest = request
-            .digest
-            .parse()
-            .map_err(|err: ArtifactError| Status::invalid_argument(err.to_string()))?;
-        tracing::debug!(%digest, "Looking up requested blob");
-        let content = self
-            .repository
-            .get_blob_bounded(&digest, self.limits.blob_bytes)
-            .await
-            .map_err(|err| match err {
-                ArtifactError::NotFound(_) => Status::not_found("Artifact not found"),
-                ArtifactError::ResourceExhausted(_) => {
-                    Status::resource_exhausted("stored artifact size limit exceeded")
-                }
-                _ => Status::internal("Artifact read failed"),
-            })?;
-
-        tracing::info!(%digest, size = content.len(), "Artifact server serving blob");
-        Ok(Response::new(GetBlobResponse {
-            content: content.into(),
-        }))
+                tracing::info!(%digest, size = content.len(), "Artifact server serving blob");
+                Ok(Response::new(GetBlobResponse {
+                    content: content.into(),
+                }))
+            }
+            .await;
+            operation.finish(if result.is_ok() { "success" } else { "failure" });
+            result
+        };
+        if let Some(id) = id {
+            noctiforge_observability::scope(id, read).await
+        } else {
+            read.await
+        }
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -151,33 +181,47 @@ impl ArtifactService for Artifact {
         &self,
         request: Request<GetManifestRequest>,
     ) -> Result<Response<GetManifestResponse>, Status> {
-        let request = request.into_inner();
-        let digest: Digest = request
-            .digest
-            .parse()
-            .map_err(|err: ArtifactError| Status::invalid_argument(err.to_string()))?;
+        let id = invocation_id(&request)?;
+        let read = async {
+            let mut operation = noctiforge_observability::Operation::new("artifact.get_manifest");
+            let result = async {
+                let request = request.into_inner();
+                let digest: Digest = request
+                    .digest
+                    .parse()
+                    .map_err(|err: ArtifactError| Status::invalid_argument(err.to_string()))?;
 
-        tracing::debug!(%digest, "Looking up requested manifest");
-        let manifest = self
-            .repository
-            .get_manifest_bounded(&digest, self.limits)
-            .await
-            .map_err(|err| match err {
-                ArtifactError::NotFound(_) => Status::not_found("Artifact not found"),
-                ArtifactError::ResourceExhausted(_) => {
-                    Status::resource_exhausted("manifest size limit exceeded")
-                }
-                ArtifactError::InvalidResources(_) | ArtifactError::Yaml(_) => {
-                    Status::invalid_argument("Invalid artifact manifest")
-                }
-                _ => Status::internal("Artifact read failed"),
-            })?;
-        let content = serde_yaml::to_string(&manifest)
-            .map_err(|err| Status::internal(err.to_string()))?
-            .into_bytes();
+                tracing::debug!(%digest, "Looking up requested manifest");
+                let manifest = self
+                    .repository
+                    .get_manifest_bounded(&digest, self.limits)
+                    .await
+                    .map_err(|err| match err {
+                        ArtifactError::NotFound(_) => Status::not_found("Artifact not found"),
+                        ArtifactError::ResourceExhausted(_) => {
+                            Status::resource_exhausted("manifest size limit exceeded")
+                        }
+                        ArtifactError::InvalidResources(_) | ArtifactError::Yaml(_) => {
+                            Status::invalid_argument("Invalid artifact manifest")
+                        }
+                        _ => Status::internal("Artifact read failed"),
+                    })?;
+                let content = serde_yaml::to_string(&manifest)
+                    .map_err(|_| Status::internal("Artifact manifest encoding failed"))?
+                    .into_bytes();
 
-        tracing::info!(%digest, size = content.len(), "Artifact server serving manifest");
-        Ok(Response::new(GetManifestResponse { content }))
+                tracing::info!(%digest, size = content.len(), "Artifact server serving manifest");
+                Ok(Response::new(GetManifestResponse { content }))
+            }
+            .await;
+            operation.finish(if result.is_ok() { "success" } else { "failure" });
+            result
+        };
+        if let Some(id) = id {
+            noctiforge_observability::scope(id, read).await
+        } else {
+            read.await
+        }
     }
 }
 
@@ -211,6 +255,26 @@ mod tests {
             manifest: content,
             blob: blob.to_vec(),
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_correlation_is_rejected_without_storage_access() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = root.path().join("absent");
+        let service = Artifact::new(Arc::new(
+            FilesystemRepository::new(storage.clone()).await.unwrap(),
+        ));
+        let mut request = Request::new(GetBlobRequest {
+            digest: Digest::new(b"missing").to_string(),
+        });
+        request
+            .metadata_mut()
+            .insert("x-noctiforge-invocation-id", "not-a-uuid".parse().unwrap());
+        assert_eq!(
+            service.get_blob(request).await.unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
+        assert!(!storage.exists());
     }
 
     #[tokio::test]

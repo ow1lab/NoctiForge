@@ -26,7 +26,7 @@ pub fn transport_response<B>(mut response: Response<B>) -> Response<B> {
 
 pub fn status(error: &WorkerError) -> Status {
     // Never return filesystem paths, remote credentials, or guest diagnostics.
-    tracing::warn!(%error, "Worker invocation failed");
+    tracing::warn!(category = ?error.category(), "Worker invocation failed");
     let code = match error.category() {
         FailureCategory::NotFound => Code::NotFound,
         FailureCategory::Unavailable => Code::Unavailable,

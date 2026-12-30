@@ -68,10 +68,20 @@ pub async fn artifact(repository: &dyn ArtifactRepository, result: InvocationRes
         .unwrap()
 }
 
+pub fn invocation() -> Invocation {
+    Invocation {
+        context: Some(runtime_core::Context {
+            invocation_id: noctiforge_observability::new_id(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 fn request(digest: Digest) -> InvokeRequest {
     InvokeRequest {
         digest: digest.to_string(),
-        invocation: Some(Invocation::default()),
+        invocation: Some(invocation()),
     }
 }
 
@@ -301,7 +311,7 @@ async fn grpc_enforces_shared_policy_and_recovers_after_resource_failures() {
     let incompatible = repository.put_manifest(incompatible).await.unwrap();
     let mut policy = worker::WorkerPolicy::default();
     policy.defaults.response_bytes = 32;
-    policy.defaults.request_bytes = 32;
+    policy.defaults.request_bytes = invocation().encoded_len();
     let mut registry = RuntimeRegistry::default();
     registry.register(RuntimeKind::Wasm, WasmEngine::default());
     let worker = Arc::new(
@@ -328,8 +338,8 @@ async fn grpc_enforces_shared_policy_and_recovers_after_resource_failures() {
     for context_bytes in [64, 1024] {
         let mut oversized = request(valid);
         oversized.invocation.as_mut().unwrap().context = Some(runtime_core::Context {
-            invocation_id: "x".repeat(context_bytes),
-            ..Default::default()
+            invocation_id: noctiforge_observability::new_id(),
+            values: [("oversized".into(), "x".repeat(context_bytes))].into(),
         });
         let error = client.invoke(oversized).await.unwrap_err();
         assert_eq!(
@@ -590,13 +600,12 @@ async fn cancelled_core_invocation_stops_instance_and_releases_capacity() {
         repository,
     ));
     let shared = Arc::clone(&worker);
-    let invocation =
-        tokio::spawn(async move { shared.invoke(digest, Invocation::default()).await });
+    let invocation_task = tokio::spawn(async move { shared.invoke(digest, invocation()).await });
     while counts.active.load(SeqCst) == 0 {
         tokio::task::yield_now().await;
     }
-    invocation.abort();
-    assert!(invocation.await.unwrap_err().is_cancelled());
+    invocation_task.abort();
+    assert!(invocation_task.await.unwrap_err().is_cancelled());
     tokio::time::timeout(Duration::from_secs(1), async {
         while counts.stops.load(SeqCst) == 0 {
             tokio::task::yield_now().await;
@@ -604,20 +613,20 @@ async fn cancelled_core_invocation_stops_instance_and_releases_capacity() {
     })
     .await
     .unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        worker.invoke(digest, Invocation::default()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), worker.invoke(digest, invocation()))
+        .await
+        .unwrap()
+        .unwrap();
     worker.shutdown().await;
     assert_eq!(counts.starts.load(SeqCst), 2);
     assert_eq!(counts.stops.load(SeqCst), 2);
     assert_eq!(counts.peak.load(SeqCst), 1);
     assert_eq!(counts.active.load(SeqCst), 0);
     assert!(matches!(
-        worker.invoke(digest, Invocation::default()).await,
+        worker.invoke(digest, invocation()).await,
         Err(worker::error::WorkerError::ShuttingDown)
     ));
 }
+
+#[path = "observability_tests.rs"]
+mod observability;

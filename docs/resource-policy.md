@@ -66,6 +66,8 @@ manifest_bytes: 65536
 blob_bytes: 16777216
 module_bytes: 67108864
 request_bytes: 1048576
+guest_log_bytes: 65536
+guest_log_record_bytes: 8192
 table_elements: 100000
 preparation_concurrency: 2
 startup_concurrency: 2
@@ -83,6 +85,12 @@ other fields are Worker-only protections. Durations use integer milliseconds;
 byte lengths use bytes, not MiB strings. Fuel is Wasmtime accounting, not elapsed
 milliseconds or a portable CPU-instruction guarantee. The equal initial handler
 time default and ceiling are intentional and both configurable.
+
+Guest stdout/stderr shares one `guest_log_bytes` allowance per invocation, with
+`guest_log_record_bytes` bounding each captured text record. These are operator-only
+limits; exceeding them truncates logging, not execution. See
+[observability](observability.md) for correlation, classification and sensitive
+guest-content handling.
 
 Existing execution-concurrency, idle-count and idle-expiry flags remain separate.
 Zero idle retention keeps its existing meaning. Preparation and startup gates do

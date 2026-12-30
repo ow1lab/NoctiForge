@@ -43,10 +43,13 @@ impl Registration {
                             if error.code() == tonic::Code::NotFound {
                                 session = None;
                             }
-                            tracing::warn!(%error, "Scheduler heartbeat failed");
+                            tracing::warn!(event = "worker.heartbeat_failed", worker_id = %self.worker_id, code = ?error.code(), "Scheduler heartbeat failed");
                             false
                         }
-                        Err(_) => false,
+                        Err(_) => {
+                            tracing::warn!(event = "worker.heartbeat_timeout", worker_id = %self.worker_id, "Scheduler heartbeat timed out");
+                            false
+                        }
                     }
                 } else {
                     let result = tokio::time::timeout(
@@ -71,8 +74,7 @@ impl Registration {
                             session = Some(response.registration_id);
                             tracing::info!(
                                 worker_id = %self.worker_id,
-                                scheduler_endpoint = %self.endpoint.uri(),
-                                advertise_endpoint = %self.advertise_endpoint,
+                                event = "worker.registered",
                                 max_concurrency = self.maximum,
                                 heartbeat_interval_ms = interval.as_millis(),
                                 "Worker registered with scheduler"
@@ -80,10 +82,13 @@ impl Registration {
                             true
                         }
                         Ok(Err(error)) => {
-                            tracing::warn!(%error, "Scheduler registration failed");
+                            tracing::warn!(event = "worker.registration_failed", worker_id = %self.worker_id, code = ?error.code(), "Scheduler registration failed");
                             false
                         }
-                        Err(_) => false,
+                        Err(_) => {
+                            tracing::warn!(event = "worker.registration_timeout", worker_id = %self.worker_id, "Scheduler registration timed out");
+                            false
+                        }
                     }
                 }
             };
@@ -101,14 +106,33 @@ impl Registration {
             }
         }
         if let Some(registration_id) = session {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(3),
-                client.unregister_worker(UnregisterWorkerRequest {
-                    worker_id: self.worker_id,
-                    registration_id,
-                }),
-            )
-            .await;
+            unregister(&mut client, self.worker_id, registration_id).await;
+        }
+    }
+}
+
+async fn unregister(
+    client: &mut SchedulerServiceClient<tonic::transport::Channel>,
+    worker_id: String,
+    registration_id: String,
+) {
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.unregister_worker(UnregisterWorkerRequest {
+            worker_id: worker_id.clone(),
+            registration_id,
+        }),
+    )
+    .await;
+    match result {
+        Ok(Ok(_)) => {
+            tracing::info!(event = "worker.unregistered", %worker_id, "Worker unregistered");
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(event = "worker.unregister_failed", %worker_id, code = ?error.code(), "Worker unregister failed");
+        }
+        Err(_) => {
+            tracing::warn!(event = "worker.unregister_timeout", %worker_id, "Worker unregister timed out");
         }
     }
 }

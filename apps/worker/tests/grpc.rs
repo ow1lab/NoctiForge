@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -24,10 +26,25 @@ impl Drop for Process {
     }
 }
 
-#[tokio::test]
-async fn standalone_worker_invokes_known_wasm() {
-    let root = tempfile::tempdir().unwrap();
-    let repository = FilesystemRepository::new(root.path().into()).await.unwrap();
+fn probe(address: SocketAddr, path: &str) -> String {
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+async fn known_wasm(repository: &FilesystemRepository) -> artifact_core::Digest {
     let wasm = wat::parse_str(
         r#"(module
         (memory (export "memory") 1)
@@ -38,7 +55,7 @@ async fn standalone_worker_invokes_known_wasm() {
     )
     .unwrap();
     let (digest, size) = repository.put_blob(wasm.into()).await.unwrap();
-    let digest = repository
+    repository
         .put_manifest(ArtifactManifest {
             schema_version: 1,
             main: Descriptor {
@@ -50,14 +67,41 @@ async fn standalone_worker_invokes_known_wasm() {
             resources: None,
         })
         .await
-        .unwrap();
+        .unwrap()
+}
 
+#[tokio::test]
+async fn standalone_worker_invokes_known_wasm() {
+    let root = tempfile::tempdir().unwrap();
+    let repository = FilesystemRepository::new(root.path().into()).await.unwrap();
+    let digest = known_wasm(&repository).await;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
+    let health_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let health_address = health_listener.local_addr().unwrap();
+    drop(health_listener);
+    // These optional dependencies accept no RPCs. Readiness and cached/direct
+    // execution must not wait for them or depend on registration succeeding.
+    let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unavailable_endpoint = format!("http://{}", unavailable.local_addr().unwrap());
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_noctiforge-worker"))
-            .args(["--listen", &address.to_string(), "--storage-path"])
+            .args([
+                "--listen",
+                &address.to_string(),
+                "--health-listen",
+                &health_address.to_string(),
+                "--remote",
+                &unavailable_endpoint,
+                "--scheduler-endpoint",
+                &unavailable_endpoint,
+                "--worker-id",
+                "probe-test",
+                "--advertise-endpoint",
+                &format!("http://{address}"),
+                "--storage-path",
+            ])
             .arg(root.path())
             .env_remove("NOCTIFORGE_ARTIFACT_ENDPOINT")
             .stdout(Stdio::null())
@@ -79,11 +123,20 @@ async fn standalone_worker_invokes_known_wasm() {
     })
     .await
     .unwrap();
+    assert!(probe(health_address, "/healthz").starts_with("HTTP/1.1 200"));
+    assert!(probe(health_address, "/readyz").starts_with("HTTP/1.1 200"));
+    assert!(probe(health_address, "/unknown").starts_with("HTTP/1.1 404"));
     for _ in 0..2 {
         let response = client
             .invoke(InvokeRequest {
                 digest: digest.to_string(),
-                invocation: Some(Invocation::default()),
+                invocation: Some(Invocation {
+                    context: Some(runtime_core::Context {
+                        invocation_id: noctiforge_observability::new_id(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
             })
             .await
             .unwrap()

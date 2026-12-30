@@ -5,12 +5,16 @@ edition = "2024"
 
 [dependencies]
 artifact-core.workspace = true
+noctiforge-observability.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 noctiforge-protocol.workspace = true
 serde_yaml.workspace = true
 tracing.workspace = true
 tonic = { workspace = true, features = ["transport", "tls-ring", "tls-native-roots"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

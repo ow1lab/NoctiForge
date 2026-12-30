@@ -26,6 +26,8 @@ impl WorkerPolicy {
                 "startup_concurrency" => policy.startup_concurrency = bytes(value)?,
                 "admission_timeout_ms" => policy.admission_timeout = milliseconds(value)?,
                 "request_bytes" => policy.defaults.request_bytes = bytes(value)?,
+                "guest_log_bytes" => policy.defaults.guest_log_bytes = bytes(value)?,
+                "guest_log_record_bytes" => policy.defaults.guest_log_record_bytes = bytes(value)?,
                 "table_elements" => policy.defaults.table_elements = bytes(value)?,
                 "startup_timeout_ms" => policy.defaults.startup_timeout = milliseconds(value)?,
                 "startup_fuel" => policy.defaults.startup_fuel = number(value)?,
@@ -87,4 +89,31 @@ fn bytes(value: &Value) -> Result<usize, WorkerError> {
 
 fn milliseconds(value: &Value) -> Result<Duration, WorkerError> {
     Ok(Duration::from_millis(number(value)?))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_log_budgets_are_operator_owned_and_resolved_unchanged() {
+        let policy =
+            WorkerPolicy::from_yaml("guest_log_bytes: 4096\nguest_log_record_bytes: 256\n")
+                .unwrap();
+        let limits = policy.resolve(None).unwrap();
+        assert_eq!(limits.guest_log_bytes, 4096);
+        assert_eq!(limits.guest_log_record_bytes, 256);
+        assert!(WorkerPolicy::from_yaml("guest_log_bytes: 0").is_err());
+        assert!(WorkerPolicy::from_yaml("guest_log_record_bytes: 0").is_err());
+        assert!(WorkerPolicy::from_yaml("guest_log_bytes: -1").is_err());
+        assert!(WorkerPolicy::from_yaml("guest_log_record_bytes: 0.5").is_err());
+    }
+
+    #[test]
+    fn guest_log_defaults_are_64k_combined_and_8k_per_record() {
+        let policy = WorkerPolicy::from_yaml("{}").unwrap();
+        assert_eq!(policy.defaults.guest_log_bytes, 64 * 1024);
+        assert_eq!(policy.defaults.guest_log_record_bytes, 8 * 1024);
+    }
 }

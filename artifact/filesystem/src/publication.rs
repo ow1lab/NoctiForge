@@ -19,6 +19,10 @@ pub struct PublicationStore {
 }
 
 impl PublicationStore {
+    pub async fn initialize(&self) -> Result<(), ArtifactError> {
+        self.write_leased(|_| Ok(()), None).await
+    }
+
     pub async fn open(root: PathBuf) -> Result<Self, ArtifactError> {
         let path = root.join(PUBLICATION_PATH).join(DATABASE_NAME);
         let store = Self { path };
