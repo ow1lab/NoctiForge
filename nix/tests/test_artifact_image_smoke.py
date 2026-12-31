@@ -15,7 +15,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 SMOKE = Path(__file__).with_name("artifact-image-smoke.py")
 
 
@@ -54,9 +53,7 @@ class ArtifactImageSmokeNetworkTest(unittest.TestCase):
                 stdout, stderr, status = b"", b"", 0
                 if command[:3] == ["skopeo", "inspect", "--raw"]:
                     stdout = raw_manifest
-                elif command[:2] == ["skopeo", "copy"]:
-                    pass
-                elif command[:2] == ["docker", "info"]:
+                elif command[:2] == ["skopeo", "copy"] or command[:2] == ["docker", "info"]:
                     pass
                 elif command[:3] == ["docker", "image", "inspect"]:
                     stdout = json.dumps(
@@ -100,9 +97,7 @@ class ArtifactImageSmokeNetworkTest(unittest.TestCase):
                     raise ReadinessReached(
                         "loopback readiness reached after RPC port discovery"
                     )
-                elif command[:2] in (["docker", "logs"], ["docker", "rm"]):
-                    pass
-                elif command[:3] in (
+                elif command[:2] in (["docker", "logs"], ["docker", "rm"]) or command[:3] in (
                     ["docker", "network", "rm"], ["docker", "image", "rm"]
                 ):
                     pass
