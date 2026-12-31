@@ -83,7 +83,8 @@ class GitHubAPI(http.server.BaseHTTPRequestHandler):
             name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)[
                 "name"
             ][0]
-            if name == self.server.fail_asset:
+            self.server.upload_attempts.append(name)
+            if len(self.server.assets) == self.server.fail_after_uploads:
                 return self.reply({"message": "injected upload failure"}, 503)
             if name in self.server.assets:
                 return self.reply({"message": "already_exists"}, 422)
@@ -121,7 +122,8 @@ class PublicationTests(unittest.TestCase):
         self.original = json.loads((self.qualified / "result.json").read_text())
         self.api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHubAPI)
         self.api.release, self.api.assets, self.api.bytes = None, {}, {}
-        self.api.fail_asset = ""
+        self.api.fail_after_uploads = None
+        self.api.upload_attempts = []
         self.api.ignore_publish, self.api.creations = False, 0
         self.api.tag_object = {"type": "commit", "sha": "1" * 40}
         self.api.url = "http://127.0.0.1:" + str(self.api.server_port)
@@ -132,11 +134,18 @@ class PublicationTests(unittest.TestCase):
         self.attempt = 0
         self.workflow_reference = RUN
 
-    def promote(self, env=None):
+    def promote(self, env=None, asset_order=None):
         self.attempt += 1
         out = self.work / ("publication-" + str(self.attempt))
+        command = COMMAND
+        if asset_order is not None:
+            command = [
+                sys.executable,
+                str(ROOT / "tests/publication_asset_order.py"),
+                asset_order,
+            ] + COMMAND[1:]
         run = subprocess.run(
-            COMMAND
+            command
             + [
                 "--candidate",
                 str(self.qualified),
@@ -485,27 +494,55 @@ class PublicationTests(unittest.TestCase):
         self.assertNotEqual(self.resolve("worker", "latest").returncode, 0)
 
     def test_partial_upload_stays_draft_and_identical_retry_completes(self):
-        self.api.fail_asset = "SHA256SUMS"
-        run, report = self.promote()
+        self.assert_partial_upload_retry("checksum-first")
+
+    def test_partial_upload_checksum_last_stays_draft_and_identical_retry_completes(
+        self,
+    ):
+        self.assert_partial_upload_retry("checksum-last")
+
+    def assert_partial_upload_retry(self, asset_order):
+        # Fail at the API boundary only after a successful upload, regardless of name.
+        self.api.fail_after_uploads = 1
+        run, report = self.promote(asset_order=asset_order)
         self.assertNotEqual(run.returncode, 0)
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["stage"], "upload-assets")
         self.assertIn("503", report["error"])
         self.assertTrue(self.api.release["draft"])
         self.assertTrue(self.api.assets)
+        self.assertEqual(len(self.api.assets), 1)
+        self.assertEqual(len(self.api.upload_attempts), 2)
+        self.assertNotIn(self.api.upload_attempts[-1], self.api.assets)
         before = dict(self.api.bytes)
+        identities = dict(self.api.assets)
+        expected = {
+            path.name: path.read_bytes()
+            for path in (self.work / f"publication-{self.attempt}" / "assets").iterdir()
+        }
         for service in self.original["images"]:
             self.assertNotEqual(self.resolve(service, "latest").returncode, 0)
-        self.api.fail_asset = ""
-        run, report = self.promote()
+        self.api.fail_after_uploads = None
+        run, report = self.promote(asset_order=asset_order)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(report["status"], "passed")
         self.assertFalse(self.api.release["draft"])
+        checksum_position = 0 if asset_order == "checksum-first" else -1
+        self.assertEqual(self.api.upload_attempts[checksum_position], "SHA256SUMS")
         self.assertEqual(
             self.api.creations, 1, "Retry must recover the existing authenticated draft"
         )
+        for name, asset in identities.items():
+            self.assertEqual(self.api.assets[name], asset)
         for identity, data in before.items():
             self.assertEqual(self.api.bytes[identity], data)
+        self.assertEqual(
+            {
+                name: self.api.bytes[asset["id"]]
+                for name, asset in self.api.assets.items()
+            },
+            expected,
+        )
 
     def test_partial_registry_alias_failure_is_not_advertised_and_retry_completes(self):
         import shutil
