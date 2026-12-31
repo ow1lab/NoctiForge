@@ -126,6 +126,8 @@ elif args[0] == "run":
         }
         if mode == "e2e-incomplete":
             report["cleanup"]["complete"] = False
+        if mode == "e2e-harness-repository":
+            report["harness"]["repository"] = "https://github.com/test/unrelated"
         if mode == "e2e-harness":
             report["harness"]["identity"] = json.dumps(
                 {"revision": "0" * 40, "source_nar_hash": "sha256-test"}

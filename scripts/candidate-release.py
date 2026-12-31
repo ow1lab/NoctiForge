@@ -22,6 +22,7 @@ def write_json(path, value):
 
 
 SYSTEMS = {"x86_64-linux": "amd64", "aarch64-linux": "arm64"}
+E2E_REPOSITORY = "https://github.com/ow1lab/noctiforge-e2e"
 E2E_REVISION = "ca8749ffed386b1ebd9fb1bcb5624a750403c503"
 E2E_FLAKE = "github:ow1lab/noctiforge-e2e/" + E2E_REVISION
 SERVICES = ("artifact", "scheduler", "worker")
@@ -34,6 +35,52 @@ NATIVE_CHECKS = {
     "artifact-smoke",
     "core-smoke",
 }
+
+
+def artifact_smoke_matches(report, identities):
+    return (
+        report.get("status") == "passed"
+        and report.get("coverage") == "native-artifact-image-smoke"
+        and report.get("candidate") == identities["artifact"]
+    )
+
+
+def core_smoke_matches(report, identities):
+    return (
+        report.get("status") == "passed"
+        and report.get("coverage") == "native-core-image-smoke"
+        and report.get("candidates") == {key: identities[key] for key in SERVICES}
+        and report.get("cliCandidate") == identities["cli"]
+    )
+
+
+def e2e_outcome_complete(report):
+    return (
+        report.get("status") == "passed"
+        and report.get("failure_class") is None
+        and report.get("cleanup") == {"complete": True, "errors": []}
+        and report.get("sources_unchanged") is True
+    )
+
+
+def e2e_candidates_match(report, descriptor, identities):
+    return (
+        report.get("core_candidate") == descriptor
+        and report.get("verified_candidates") == identities
+        and report.get("coverage") == "x86_64-linux-sdk-http"
+    )
+
+
+def e2e_harness_matches(report, result_reference):
+    harness = report.get("harness") or {}
+    identity = json.loads(harness.get("identity") or "{}")
+    return (
+        harness.get("repository") == E2E_REPOSITORY
+        and identity.get("revision") == E2E_REVISION
+        and bool(identity.get("source_nar_hash"))
+        and bool(re.fullmatch(r"[0-9a-f]{64}", harness.get("runner_sha256", "")))
+        and report.get("result_reference") == result_reference
+    )
 
 
 def sha256(path):
@@ -324,21 +371,11 @@ class Preparation:
                 (native / system / "artifact-smoke/result.json").read_text()
             )
             core = json.loads((native / system / "core-smoke/result.json").read_text())
-            if (
-                artifact.get("status") != "passed"
-                or artifact.get("coverage") != "native-artifact-image-smoke"
-                or artifact.get("candidate") != identities[system]["artifact"]
-            ):
+            if not artifact_smoke_matches(artifact, identities[system]):
                 raise Failure(
                     "Artifact native result is not bound to candidate: " + system
                 )
-            if (
-                core.get("status") != "passed"
-                or core.get("coverage") != "native-core-image-smoke"
-                or core.get("candidates")
-                != {key: identities[system][key] for key in SERVICES}
-                or core.get("cliCandidate") != identities[system]["cli"]
-            ):
+            if not core_smoke_matches(core, identities[system]):
                 raise Failure("Core native result is not bound to candidate: " + system)
         self.result["stage"] = "assemble-indices"
         self.result["images"] = {}
@@ -430,7 +467,7 @@ class Preparation:
         descriptor_path = self.out / "e2e-candidate.json"
         write_json(descriptor_path, descriptor)
         self.result["e2e_requested"] = {
-            "repository": "https://github.com/ow1lab/noctiforge-e2e",
+            "repository": E2E_REPOSITORY,
             "revision": E2E_REVISION,
         }
         error = None
@@ -473,26 +510,11 @@ class Preparation:
                 e2e.get("failure_class")
                 or (error.category if error else "application"),
             )
-        if (
-            e2e.get("failure_class") is not None
-            or e2e.get("cleanup") != {"complete": True, "errors": []}
-            or e2e.get("sources_unchanged") is not True
-        ):
+        if not e2e_outcome_complete(e2e):
             raise Failure("Inconsistent or incomplete passed E2E outcome")
-        if (
-            e2e.get("core_candidate") != descriptor
-            or e2e.get("verified_candidates") != x86
-            or e2e.get("coverage") != "x86_64-linux-sdk-http"
-        ):
+        if not e2e_candidates_match(e2e, descriptor, x86):
             raise Failure("E2E result is not bound to the exact candidate")
-        harness = e2e.get("harness") or {}
-        identity = json.loads(harness.get("identity") or "{}")
-        if (
-            identity.get("revision") != E2E_REVISION
-            or not identity.get("source_nar_hash")
-            or not re.fullmatch(r"[0-9a-f]{64}", harness.get("runner_sha256", ""))
-            or e2e.get("result_reference") != str(result_path)
-        ):
+        if not e2e_harness_matches(e2e, str(result_path)):
             raise Failure("Missing or wrong pinned E2E harness/result identity")
         self.result.update(
             ready_for_promotion=True,
