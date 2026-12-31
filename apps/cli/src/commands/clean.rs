@@ -59,12 +59,19 @@ fn clean_at(
         );
         writeln!(
             output,
-            "Would remove {} files ({} bytes) from local blob/ and manifest/ storage. No files deleted.",
+            "Would remove {} files ({} bytes) from local blob/, manifest/, and publication/ storage. No files deleted.",
             preview.files, preview.bytes
+        )?;
+        writeln!(
+            output,
+            "Preview only: counts may change during repository use. Destructive cleanup requires exclusive access and may fail if the repository is in use."
         )?;
         return Ok(());
     }
     if preview.files == 0 {
+        // Check coordination, but never delete files that might have appeared
+        // since this empty preview without first asking for confirmation.
+        cleanup.check_idle()?;
         tracing::info!("No local artifacts to remove");
         writeln!(output, "Removed 0 files; reclaimed 0 bytes.")?;
         return Ok(());

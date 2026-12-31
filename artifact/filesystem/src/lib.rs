@@ -1,4 +1,5 @@
 mod cleanup;
+mod coordination;
 mod publication;
 
 pub use cleanup::{CleanupReport, LocalCleanup};
@@ -22,6 +23,9 @@ const MANIFEST_PATH: &str = "manifest";
 ///
 /// Publications and independent cache writes use `publication/artifacts.sqlite3`.
 /// Legacy loose files are ignored and left untouched until explicit cleanup.
+/// An open handle prevents destructive cleanup of the same local repository.
+/// Coordination is advisory: keep the root and its coordination file stable,
+/// and do not bypass the repository API with raw filesystem/SQLite clients.
 pub struct FilesystemRepository {
     publications: PublicationStore,
 }
@@ -145,7 +149,9 @@ impl FilesystemRepository {
 
     /// Opens a repository, recovering interrupted SQLite writes.
     ///
-    /// Storage is created lazily on the first write. Legacy files are ignored.
+    /// Creates the root and its persistent coordination file if absent; the
+    /// database is created lazily on the first write. Legacy files are ignored.
+    /// Fails promptly if destructive cleanup is using the selected root.
     ///
     /// # Errors
     ///
@@ -169,7 +175,9 @@ mod initialization_tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("repository");
         let repository = FilesystemRepository::new(root.clone()).await.unwrap();
-        assert!(!root.exists());
+        assert!(root.is_dir());
+        assert!(root.join(".repository.lock").is_file());
+        assert!(!root.join(PUBLICATION_PATH).exists());
         repository.initialize().await.unwrap();
         repository.initialize().await.unwrap();
         let connection =

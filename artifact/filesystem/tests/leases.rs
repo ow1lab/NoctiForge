@@ -1,10 +1,10 @@
 use std::{future::Future, sync::Arc, task::Poll, time::Duration};
 
 use artifact_core::{
-    ArtifactReadLimits, ArtifactRepository, ArtifactResolver, WorkLease,
+    ArtifactPublication, ArtifactReadLimits, ArtifactRepository, ArtifactResolver, WorkLease,
     manifest::{ArtifactManifest, Descriptor, RuntimeSpec},
 };
-use filesystem::FilesystemRepository;
+use filesystem::{FilesystemRepository, LocalCleanup};
 use tokio::sync::oneshot;
 
 struct CompletionLease(Option<oneshot::Sender<()>>);
@@ -151,4 +151,105 @@ async fn cancelled_sqlite_reads_and_writes_retain_leases_until_jobs_finish() {
             .unwrap(),
         manifest
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BackgroundOperation {
+    Publication,
+    CacheWrite,
+    Read,
+}
+
+#[tokio::test]
+async fn cancelled_publication_cache_and_read_jobs_keep_cleanup_excluded() {
+    for operation in [
+        BackgroundOperation::Publication,
+        BackgroundOperation::CacheWrite,
+        BackgroundOperation::Read,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let repository = Arc::new(
+            FilesystemRepository::new(root.path().to_path_buf())
+                .await
+                .unwrap(),
+        );
+        let (digest, size) = repository
+            .put_blob(b"wasm".as_slice().into())
+            .await
+            .unwrap();
+        let manifest = ArtifactManifest {
+            schema_version: 1,
+            main: Descriptor {
+                digest,
+                size,
+                media_type: "application/wasm".into(),
+            },
+            runtime: RuntimeSpec::Wasm,
+            resources: None,
+        };
+        let _ = repository.put_manifest(manifest.clone()).await.unwrap();
+        let database = root.path().join("publication/artifacts.sqlite3");
+        let connection = rusqlite::Connection::open(database).unwrap();
+        connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        // Move the only repository owner into the request. After cancellation,
+        // only its detached blocking job can keep cleanup excluded.
+        let mut request = Box::pin(async move {
+            match operation {
+                BackgroundOperation::Publication => {
+                    let _ = repository
+                        .publish(
+                            ArtifactPublication::new(
+                                manifest.digest().unwrap(),
+                                manifest,
+                                b"wasm".as_slice().into(),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                BackgroundOperation::CacheWrite => {
+                    let resolver = ArtifactResolver::new(repository, None);
+                    let _ = resolver
+                        .put_blob(b"cached".as_slice().into())
+                        .await
+                        .unwrap();
+                }
+                BackgroundOperation::Read => {
+                    repository.get_blob(&digest).await.unwrap();
+                }
+            }
+        });
+        std::future::poll_fn(|context| {
+            assert!(matches!(request.as_mut().poll(context), Poll::Pending));
+            Poll::Ready(())
+        })
+        .await;
+        drop(request);
+        let cleanup = LocalCleanup::new(root.path().to_path_buf());
+        assert_eq!(
+            cleanup.clean(false).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{operation:?} released repository ownership before its background job completed"
+        );
+        assert!(cleanup.clean(true).unwrap().files > 0);
+        connection.execute_batch("ROLLBACK").unwrap();
+        drop(connection);
+        // Completion timing is controlled by SQLite, not a sleep. Retry only
+        // while the completed worker is dropping its retained ownership.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match cleanup.clean(false) {
+                    Ok(report) => break report,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        tokio::task::yield_now().await;
+                    }
+                    Err(error) => panic!("cleanup failed after {operation:?}: {error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!root.path().join("publication").exists());
+    }
 }

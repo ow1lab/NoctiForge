@@ -13,7 +13,10 @@ The CLI defaults to `/var/lib/noctiforge/cli` for local storage. Use the global
 `--storage-path <PATH>` option to select a different repository for **all** commands
 (`import`, `push`, `invoke`, and `clean`). The option works before or after the
 subcommand, accepts relative paths, and requires write access to the selected
-repository. Omitting it preserves the default repository.
+repository. Omitting it preserves the default repository. Normal repository opens
+create the selected directory and its persistent `.repository.lock` coordination
+file if missing; the SQLite database is created on the first write. Help does not
+open storage, and cleaning a missing directory does not create it.
 
 Build a WASM function implementing the [runtime's SDK ABI](../../runtime/wasm/README.md),
 then import and invoke it:
@@ -45,6 +48,13 @@ Logs go to stderr; set `RUST_LOG=debug` for diagnostics. Successful `import` and
 `push` commands write only the manifest digest followed by a newline to stdout.
 Invocation output goes to stdout, preserving exact response bytes when piped or
 redirected. Function-level problems are reported as command errors.
+
+Exit status is `0` for success (including cancelled cleanup), `1` for runtime
+failures, and `2` for invalid command-line arguments. Runtime failures produce a
+diagnostic on stderr; failed import/push commands do not print a success digest.
+Input-file failures identify the artifact input, manifest template, or resource
+policy path even when logging is disabled. Exact diagnostic wording is not a
+stable interface.
 
 ## Resource declarations and operator policy
 
@@ -113,11 +123,34 @@ cargo run -p cli -- --storage-path "$STORAGE_PATH" clean --yes
 
 **Unpublished local imports may be permanently lost.** Cleanup removes legacy
 `blob/` and `manifest/` contents and the transactional `publication/` store.
-Stop all users of the local repository first; do not run cleanup concurrently
-with imports, publication, invocation, or an artifact server using that directory.
-Cleanup never contacts the remote, preserves the repository root and unrelated
-files, and does not follow artifact symlinks. Reported bytes are logical file
-sizes, not guaranteed reclaimed disk space.
+Cleanup is **strictly local** to the selected `--storage-path`: it never contacts
+the remote repository and cannot delete remotely published artifacts. Remote
+per-artifact deletion is not part of this command.
+
+Stop all users of the selected local directory before destructive cleanup.
+Repository handles hold shared advisory locks for their entire lifetime,
+including idle servers/workers and background storage work whose caller was
+cancelled. Destructive cleanup requires a nonblocking exclusive lock; if that
+same directory is in use, it fails with a diagnostic on stderr and exit status
+`1`. `--yes` bypasses confirmation, not this protection. Conversely, opening a
+repository during deletion fails promptly and can be retried after cleanup.
+Separate local and server directories do not block each other.
+
+`--dry-run` remains available while the repository is active: it only previews
+eligible files. Its output explains that counts may change and actual cleanup
+may fail because exclusive access is unavailable. The CLI does not reserve the
+repository while waiting for confirmation; after confirmation it acquires
+exclusive access and rescans before deleting. EOF or a negative answer cancels
+without deleting anything.
+
+Cleanup preserves the repository root, `.repository.lock`, and unrelated files,
+and does not follow artifact symlinks. Never remove or replace the coordination
+file, rename/replace the root, or mutate its parent paths while it is in use:
+coordination assumes a trusted, stable local filesystem namespace and cooperating
+NoctiForge processes. Advisory locks cannot protect against manual filesystem
+deletion or raw external SQLite clients; stop those users separately. Locks must
+be supported by the selected filesystem. Reported bytes are logical file sizes,
+not guaranteed reclaimed disk space.
 
 ## Development
 

@@ -250,8 +250,13 @@ async fn cleanup_is_local_only_and_remote_can_repopulate_cache() {
             .unwrap(),
         digest
     );
-    assert_eq!(LocalCleanup::new(path).clean(false).unwrap().files, 1);
+    drop(resolver);
+    assert_eq!(
+        LocalCleanup::new(path.clone()).clean(false).unwrap().files,
+        1
+    );
     assert_eq!(remote.reads.load(Ordering::SeqCst), 0);
+    let resolver = ArtifactResolver::new(tracked(path).await.unwrap(), Some(remote.clone()));
     assert_eq!(
         resolver.get_manifest(&digest).await.unwrap(),
         manifest(blob)

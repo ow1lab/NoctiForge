@@ -7,7 +7,7 @@ use std::{
 use artifact_core::{ArtifactRepository, ArtifactResolver, Digest};
 use artifact_remote::RemoteRepository;
 use clap::Args;
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use filesystem::FilesystemRepository;
 use noctiforge_observability::{Operation, new_id, scope};
 use noctiforge_protocol::invocation::invoke_response::Result as InvocationResult;
@@ -73,8 +73,16 @@ async fn run_scoped(args: &InvokeArgs, storage_path: &Path, invocation_id: Strin
     );
     let resolver = Arc::new(ArtifactResolver::new(filesystem, remote));
     let policy = if let Some(path) = &args.resource_policy {
-        worker::WorkerPolicy::from_yaml(&tokio::fs::read_to_string(path).await?)
-            .map_err(|error| eyre!(error.public_message()))?
+        let content = tokio::fs::read_to_string(path)
+            .await
+            .wrap_err_with(|| format!("Failed to read resource policy '{}'", path.display()))?;
+        worker::WorkerPolicy::from_yaml(&content).map_err(|error| {
+            eyre!(
+                "Invalid resource policy '{}': {}",
+                path.display(),
+                error.public_message()
+            )
+        })?
     } else {
         worker::WorkerPolicy::default()
     };

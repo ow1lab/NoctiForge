@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,12 +11,13 @@ use artifact_core::{
 use bytes::Bytes;
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::PUBLICATION_PATH;
+use crate::{PUBLICATION_PATH, coordination::RepositoryLock};
 
 const DATABASE_NAME: &str = "artifacts.sqlite3";
 
 pub struct PublicationStore {
     path: PathBuf,
+    repository_lock: Arc<RepositoryLock>,
 }
 
 impl PublicationStore {
@@ -25,7 +27,13 @@ impl PublicationStore {
 
     pub async fn open(root: PathBuf) -> Result<Self, ArtifactError> {
         let path = root.join(PUBLICATION_PATH).join(DATABASE_NAME);
-        let store = Self { path };
+        let repository_lock = tokio::task::spawn_blocking(move || RepositoryLock::shared(&root))
+            .await
+            .map_err(storage_error)??;
+        let store = Self {
+            path,
+            repository_lock: Arc::new(repository_lock),
+        };
         // Read-only empty repositories need no database. Opening an existing one
         // forces hot-journal recovery before the repository becomes available.
         store.run_if_present(|_| Ok(())).await?;
@@ -34,8 +42,10 @@ impl PublicationStore {
 
     pub async fn publish(&self, publication: ArtifactPublication) -> Result<Digest, ArtifactError> {
         let path = self.path.clone();
+        let repository_lock = self.repository_lock.clone();
         let digest = publication.digest();
         tokio::task::spawn_blocking(move || {
+            let _repository_lock = repository_lock;
             let mut connection = connect(&path)?;
             if let Some(directory) = path.parent() {
                 sync_directory_ancestors(directory)?;
@@ -105,7 +115,9 @@ impl PublicationStore {
         F: FnOnce(&Connection) -> Result<(), ArtifactError> + Send + 'static,
     {
         let path = self.path.clone();
+        let repository_lock = self.repository_lock.clone();
         tokio::task::spawn_blocking(move || {
+            let _repository_lock = repository_lock;
             let _lease = lease;
             let mut connection = connect(&path)?;
             if let Some(directory) = path.parent() {
@@ -211,7 +223,9 @@ impl PublicationStore {
         F: FnOnce(Connection) -> Result<T, ArtifactError> + Send + 'static,
     {
         let path = self.path.clone();
+        let repository_lock = self.repository_lock.clone();
         tokio::task::spawn_blocking(move || {
+            let _repository_lock = repository_lock;
             let _lease = lease;
             if path.try_exists()? {
                 operation(connect(&path)?).map(Some)

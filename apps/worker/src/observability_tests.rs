@@ -53,7 +53,8 @@ async fn missing_or_invalid_id_is_rejected_before_artifact_access() {
             .await
             .unwrap_err();
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(!root.path().join("absent").exists());
+        // Repository open creates coordination state, but no artifact database.
+        assert!(!root.path().join("absent/publication").exists());
         assert_eq!(worker.available_capacity(), 1);
     }
 }
