@@ -1,5 +1,6 @@
 """Public candidate-release contract tests; command doubles are not qualification."""
 
+import gzip
 import hashlib
 import io
 import json
@@ -30,7 +31,23 @@ def fixtures(root, system):
     for service in ("artifact", "scheduler", "worker"):
         out = root / ("noctiforge-" + service + "-image")
         out.mkdir(parents=True)
-        config = json.dumps({"os": "linux", "architecture": arch}).encode()
+        layer_stream = io.BytesIO()
+        with tarfile.open(fileobj=layer_stream, mode="w") as layer_archive:
+            info = tarfile.TarInfo("fixture-service")
+            info.size = len(service)
+            layer_archive.addfile(info, io.BytesIO(service.encode()))
+        uncompressed = layer_stream.getvalue()
+        layer = gzip.compress(uncompressed, mtime=0)
+        config = json.dumps(
+            {
+                "os": "linux",
+                "architecture": arch,
+                "rootfs": {
+                    "type": "layers",
+                    "diff_ids": ["sha256:" + digest(uncompressed)],
+                },
+            }
+        ).encode()
         manifest = json.dumps(
             {
                 "schemaVersion": 2,
@@ -40,11 +57,17 @@ def fixtures(root, system):
                     "size": len(config),
                     "mediaType": "application/vnd.oci.image.config.v1+json",
                 },
-                "layers": [],
+                "layers": [
+                    {
+                        "digest": "sha256:" + digest(layer),
+                        "size": len(layer),
+                        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                    }
+                ],
             }
         ).encode()
         with tarfile.open(out / "image.tar", "w") as archive:
-            for blob in (config, manifest):
+            for blob in (config, manifest, layer):
                 info = tarfile.TarInfo("blobs/sha256/" + digest(blob))
                 info.size = len(blob)
                 archive.addfile(info, io.BytesIO(blob))

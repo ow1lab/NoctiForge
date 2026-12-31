@@ -1,11 +1,14 @@
-# Preparing a Core release candidate (no publication)
+# Preparing a Core release candidate
 
-`Core release candidate (no publication)` is the version-tag preparation and
-qualification workflow. It has **contents: read** only: no GitHub Release,
-registry upload, official version tag, or `latest` update occurs. Candidate
-transport uses this run's Actions artifacts and local OCI layouts, not an
-official registry. Use components from the same Core release; `v0` is not a
-cross-release compatibility guarantee. Extensions release independently.
+The preparation and qualification jobs in `Core release (qualified candidates
+only)` have **contents: read** only: these jobs and the public candidate command
+perform no GitHub Release, registry upload, official version tag, or `latest`
+update. Candidate transport uses this run's Actions artifacts and local OCI
+layouts, not an official registry. A separate write-permission job may promote
+only a successful **tag-push** candidate; see [Core releases](core-releases.md).
+PR and manual-dispatch runs cannot publish. Use components from the same Core
+release; `v0` is not a cross-release compatibility guarantee. Extensions release
+independently.
 
 ## Public candidate-release command
 
@@ -35,8 +38,10 @@ prerelease/build suffixes, and malformed tags fail before candidate preparation.
 PRs run the **same path**, with `preflight --test-candidate` deriving a matching
 tag from the authoritative workspace version without creating any Git ref.
 Manual dispatch accepts a tag *string*, also without creating a ref. These are
-safe preparation/test paths, never permission to publish. The workflow consumes
-its own run's outputs, not the older #46–48 artifacts or example checksums.
+safe preparation/test paths, never permission to publish. Only an actual matching
+tag push may reach the separate publication job after the complete gate passes.
+The workflow consumes its own run's outputs, not the older #46–48 artifacts or
+example checksums.
 PR checkout may be a synthetic merge SHA; that exact SHA is recorded, not silently
 relabeled as the PR head.
 
@@ -106,7 +111,7 @@ is preserved as provenance, not mistaken for a durable download URL. Full E2E
 diagnostics stay in `e2e/`; Core's summary is only its own inputs/identities,
 coverage, and harness/result identity/outcome, not a compatibility inventory.
 
-## Handoff to #51: promote without rebuilding
+## Promotion input: promote without rebuilding
 
 The complete retained directory is the promotion input, not a new build recipe:
 
@@ -127,12 +132,13 @@ The complete retained directory is the promotion input, not a new build recipe:
   paths; use retained relative candidate paths for promotion, not a rerun of an
   obsolete descriptor on a different host.
 
-The publication ticket must authenticate the producing run/artifact, reverify
-these bytes and evidence, preserve OCI manifests/index digest (including during
-registry transport), and reject an existing version with different outputs.
-It must use the qualified CLI bytes and index, not rebuild or derive a new index.
-Registry version/`latest` aliasing and GitHub Release retry rules belong to #51;
-this command neither implements nor authorizes those side effects.
+The [publication command and tag-only workflow job](core-releases.md#maintainer-publication-and-recovery)
+authenticate the producing run/artifact, reverify these bytes and evidence,
+preserve OCI manifests/index digest (including during registry transport), and
+reject existing versions with different outputs. They use the qualified CLI
+bytes and index, never a rebuild or replacement index. The candidate command
+itself neither implements nor authorizes publication side effects. GitHub Release
+retry rules and non-atomic partial-failure recovery are documented separately.
 
 ## Repeatable behavioral tests and current limits
 
