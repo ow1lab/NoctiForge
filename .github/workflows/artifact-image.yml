@@ -1,0 +1,50 @@
+name: Artifact image candidates
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-artifact-image:
+    name: Artifact image (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build exact native OCI candidate
+        run: |
+          set -o pipefail
+          mkdir -p evidence/candidate
+          git rev-parse HEAD > evidence/source-revision.txt
+          nix build --no-update-lock-file .#noctiforge-artifact-image \
+            --out-link result-artifact-image --print-build-logs 2>&1 | tee evidence/build.log
+          cp result-artifact-image/{image.tar,candidate.json,manifest.json} evidence/candidate/
+      - name: Publish and retrieve using the native candidate image
+        run: |
+          set -o pipefail
+          nix run --no-update-lock-file .#artifact-image-smoke -- \
+            --image evidence/candidate --results-dir evidence/native-smoke \
+            2>&1 | tee evidence/smoke.log
+      - name: Retain candidate bytes, identities and smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-image-${{ matrix.system }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
