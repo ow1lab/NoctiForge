@@ -9,6 +9,21 @@ Each application has its own setup, usage, configuration, and development guide:
 - [Scheduler](apps/scheduler/README.md): route invocations across registered workers.
 - [Worker](apps/worker/README.md): execute WASM functions through a long-running gRPC service.
 
+## Core releases and compatibility
+
+See [Core releases](docs/core-releases.md) for standalone CLI downloads and
+checksum verification, versioned/latest multiarchitecture GHCR service images,
+qualification evidence, pinned-source rebuilds and publication recovery. The
+interface is documented; a version is not available until its complete gate
+actually succeeds and publication finishes.
+
+Use components from the **same Core release**. The protocol namespace `v0` alone
+is not a cross-release compatibility guarantee. Gateways/SDKs release
+independently and declare their own support; Core does not maintain their
+compatibility inventory. No mixed-version operation, migration or rollback
+safety is promised. The disposable demo is separate follow-up scope in
+`ow1lab/noctiforge-demo`, not part of Core publication.
+
 ## Core release version and tag preflight
 
 The authoritative Core release version is `workspace.package.version` in the
@@ -45,8 +60,8 @@ nix flake check --all-systems --no-build
 
 Standalone Linux x86-64 and ARM64 CLI candidate archives, checksum verification,
 rebuild commands, and clean native checks are documented in the
-[CLI archive guide](docs/cli-archives.md). These are candidate outputs, not an
-official release publication workflow.
+[CLI archive guide](docs/cli-archives.md). The [candidate workflow](docs/release-candidates.md)
+qualifies those exact bytes before the separate tag-only publication step can run.
 
 ## Local invocation and artifact caching
 
