@@ -18,6 +18,7 @@ from pathlib import Path
 import test_candidate_release as candidate
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION, TAG = candidate.VERSION, candidate.TAG
 COMMAND = [sys.executable, str(ROOT / "scripts/publish-release.py")]
 RUN = "https://github.com/test/core/actions/runs/123/attempts/1"
 
@@ -40,7 +41,7 @@ class GitHubAPI(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
-        if path == "/repos/test/core/git/ref/tags/v0.1.0":
+        if path == f"/repos/test/core/git/ref/tags/{TAG}":
             return self.reply({"object": self.server.tag_object})
         if path == "/repos/test/core/git/tags/" + "a" * 40:
             return self.reply({"object": {"type": "commit", "sha": "1" * 40}})
@@ -51,7 +52,7 @@ class GitHubAPI(http.server.BaseHTTPRequestHandler):
             return self.reply(
                 [self.server.release] if self.server.release and page == "1" else []
             )
-        if path == "/repos/test/core/releases/tags/v0.1.0":
+        if path == f"/repos/test/core/releases/tags/{TAG}":
             published = self.server.release and not self.server.release["draft"]
             return self.reply(
                 self.server.release if published else {"message": "Not Found"},
@@ -140,7 +141,7 @@ class PublicationTests(unittest.TestCase):
                 "--candidate",
                 str(self.qualified),
                 "--tag",
-                "v0.1.0",
+                TAG,
                 "--source-sha",
                 "1" * 40,
                 "--workflow-reference",
@@ -193,8 +194,8 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(
             set(self.api.assets),
             {
-                "noctiforge-cli-0.1.0-linux-x86_64.tar.gz",
-                "noctiforge-cli-0.1.0-linux-aarch64.tar.gz",
+                f"noctiforge-cli-{VERSION}-linux-x86_64.tar.gz",
+                f"noctiforge-cli-{VERSION}-linux-aarch64.tar.gz",
                 "SHA256SUMS",
                 "core-release-evidence.json",
             },
@@ -211,7 +212,7 @@ class PublicationTests(unittest.TestCase):
                 hashlib.sha256(self.api.bytes[self.api.assets[name]["id"]]).hexdigest(),
             )
         for service, image in self.original["images"].items():
-            version = self.resolve(service, "0.1.0")
+            version = self.resolve(service, VERSION)
             latest = self.resolve(service, "latest")
             self.assertEqual(version.returncode, 0, version.stderr)
             self.assertEqual(latest.returncode, 0, latest.stderr)
@@ -241,7 +242,7 @@ class PublicationTests(unittest.TestCase):
                         + str(self.work / "images/noctiforge")
                         + "-"
                         + service
-                        + ":0.1.0",
+                        + f":{VERSION}",
                     ],
                     capture_output=True,
                     check=False,
@@ -309,7 +310,50 @@ class PublicationTests(unittest.TestCase):
                 "native/aarch64-linux/core-smoke/result.json",
                 lambda r: r.pop("candidates"),
             ),
+            *[
+                (
+                    f"{smoke} {field}",
+                    f"native/aarch64-linux/{smoke}/result.json",
+                    lambda r, field=field, value=value: r.update({field: value}),
+                )
+                for smoke, changes in (
+                    (
+                        "artifact-smoke",
+                        {"status": "failed", "coverage": "wrong", "candidate": {}},
+                    ),
+                    (
+                        "core-smoke",
+                        {
+                            "status": "failed",
+                            "coverage": "wrong",
+                            "candidates": {},
+                            "cliCandidate": {},
+                        },
+                    ),
+                )
+                for field, value in changes.items()
+            ],
             ("failed E2E", "e2e/result.json", lambda r: r.update(status="failed")),
+            *[
+                (
+                    "E2E " + field,
+                    "e2e/result.json",
+                    lambda r, field=field, value=value: r.update({field: value}),
+                )
+                for field, value in {
+                    "failure_class": "application",
+                    "sources_unchanged": False,
+                    "coverage": "wrong",
+                    "result_reference": "/unrelated/result.json",
+                }.items()
+            ],
+            (
+                "wrong harness repository",
+                "e2e/result.json",
+                lambda r: r["harness"].update(
+                    repository="https://github.com/test/unrelated"
+                ),
+            ),
             (
                 "unrelated E2E",
                 "e2e/result.json",
@@ -349,7 +393,7 @@ class PublicationTests(unittest.TestCase):
         for relative in (
             "e2e/result.json",
             "native/aarch64-linux/result.json",
-            "native/x86_64-linux/candidates/cli/noctiforge-cli-0.1.0-linux-x86_64.tar.gz",
+            f"native/x86_64-linux/candidates/cli/noctiforge-cli-{VERSION}-linux-x86_64.tar.gz",
             "multiarch/artifact/index.json",
         ):
             with self.subTest(missing=relative):
@@ -361,7 +405,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(report["stage"], "verify-candidate", run.stderr)
                 self.assertIsNone(self.api.release)
         changed_files = [
-            "native/x86_64-linux/candidates/cli/noctiforge-cli-0.1.0-linux-x86_64.tar.gz",
+            f"native/x86_64-linux/candidates/cli/noctiforge-cli-{VERSION}-linux-x86_64.tar.gz",
             "native/aarch64-linux/candidates/worker/image.tar",
             "multiarch/scheduler/blobs/sha256/"
             + self.original["images"]["scheduler"]["manifests"][1]["digest"][7:],
@@ -382,7 +426,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         before = dict(self.api.bytes)
         identities = {
-            service: self.resolve(service, "0.1.0").stdout
+            service: self.resolve(service, VERSION).stdout
             for service in self.original["images"]
         }
         run, report = self.promote()
@@ -390,13 +434,13 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(report["status"], "passed")
         self.assertEqual(self.api.bytes, before)
         for service, original in identities.items():
-            self.assertEqual(self.resolve(service, "0.1.0").stdout, original)
+            self.assertEqual(self.resolve(service, VERSION).stdout, original)
             self.assertEqual(self.resolve(service, "latest").stdout, original)
 
     def test_conflicting_existing_archive_is_refused_before_any_mutation(self):
         run, _ = self.promote()
         self.assertEqual(run.returncode, 0, run.stderr)
-        asset = self.api.assets["noctiforge-cli-0.1.0-linux-x86_64.tar.gz"]
+        asset = self.api.assets[f"noctiforge-cli-{VERSION}-linux-x86_64.tar.gz"]
         self.api.bytes[asset["id"]] = b"conflicting published archive"
         before = dict(self.api.bytes)
         run, report = self.promote()
@@ -426,7 +470,7 @@ class PublicationTests(unittest.TestCase):
                 "--all",
                 "--preserve-digests",
                 "oci:" + str(layout) + ":candidate",
-                "oci:" + str(self.work / "images/noctiforge-worker") + ":0.1.0",
+                "oci:" + str(self.work / "images/noctiforge-worker") + f":{VERSION}",
             ],
             capture_output=True,
             check=False,
@@ -437,7 +481,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(report["stage"], "check-existing-identities", run.stderr)
         self.assertIn("conflict", report["error"].lower())
         self.assertIsNone(self.api.release)
-        self.assertEqual(self.resolve("worker", "0.1.0").stdout, data)
+        self.assertEqual(self.resolve("worker", VERSION).stdout, data)
         self.assertNotEqual(self.resolve("worker", "latest").returncode, 0)
 
     def test_partial_upload_stays_draft_and_identical_retry_completes(self):
@@ -489,7 +533,7 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(self.api.release["draft"])
         self.assertIn("commands.log", report["error"])
         for service in self.original["images"]:
-            self.assertEqual(self.resolve(service, "0.1.0").returncode, 0)
+            self.assertEqual(self.resolve(service, VERSION).returncode, 0)
         self.assertEqual(self.resolve("artifact", "latest").returncode, 0)
         self.assertNotEqual(self.resolve("worker", "latest").returncode, 0)
         before = dict(self.api.bytes)

@@ -109,6 +109,7 @@ in {
         chmod -R u+w source
         cd source
         python3 -m unittest discover -s tests -v
+        python3 -m unittest discover -s nix/tests -v
         touch "$out"
       '';
       cli-archive = pkgs.runCommand "noctiforge-cli-archive-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''

@@ -136,17 +136,11 @@ def verify_qualification(root, args):
         artifact = load(directory / "artifact-smoke/result.json")
         core = load(directory / "core-smoke/result.json")
         require(
-            artifact.get("status") == "passed"
-            and artifact.get("coverage") == "native-artifact-image-smoke"
-            and artifact.get("candidate") == verified["artifact"],
+            candidate.artifact_smoke_matches(artifact, verified),
             "Artifact smoke binding mismatch: " + system,
         )
         require(
-            core.get("status") == "passed"
-            and core.get("coverage") == "native-core-image-smoke"
-            and core.get("candidates")
-            == {service: verified[service] for service in candidate.SERVICES}
-            and core.get("cliCandidate") == verified["cli"],
+            candidate.core_smoke_matches(core, verified),
             "Core smoke binding mismatch: " + system,
         )
         cli[system] = {
@@ -252,29 +246,19 @@ def verify_qualification(root, args):
         )
     e2e = load(root / "e2e/result.json")
     require(
-        e2e.get("status") == "passed"
-        and e2e.get("failure_class") is None
-        and e2e.get("cleanup") == {"complete": True, "errors": []}
-        and e2e.get("sources_unchanged") is True
-        and e2e.get("core_candidate") == descriptor
-        and e2e.get("verified_candidates") == x86
-        and e2e.get("coverage") == "x86_64-linux-sdk-http",
+        candidate.e2e_outcome_complete(e2e)
+        and candidate.e2e_candidates_match(e2e, descriptor, x86),
         "E2E is incomplete or unrelated to tested outputs",
     )
-    harness = e2e.get("harness") or {}
-    identity = json.loads(harness.get("identity") or "{}")
     expected_harness = {
-        "repository": "https://github.com/ow1lab/noctiforge-e2e",
+        "repository": candidate.E2E_REPOSITORY,
         "revision": candidate.E2E_REVISION,
     }
     require(
         report.get("e2e_requested") == expected_harness
-        and harness.get("repository") == expected_harness["repository"]
-        and identity.get("revision") == candidate.E2E_REVISION
-        and identity.get("source_nar_hash")
-        and re.fullmatch(r"[0-9a-f]{64}", harness.get("runner_sha256", ""))
-        and e2e.get("result_reference")
-        == str(original_candidates.parents[2] / "e2e/result.json"),
+        and candidate.e2e_harness_matches(
+            e2e, str(original_candidates.parents[2] / "e2e/result.json")
+        ),
         "Missing or unrelated pinned E2E harness/result reference",
     )
     summary = {

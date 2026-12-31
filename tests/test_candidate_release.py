@@ -10,10 +10,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"][
+    "version"
+]
+TAG = "v" + VERSION
 COMMAND = [sys.executable, str(ROOT / "scripts/candidate-release.py")]
 
 
@@ -76,7 +81,7 @@ def fixtures(root, system):
             out / "candidate.json",
             {
                 "service": service,
-                "version": "0.1.0",
+                "version": VERSION,
                 "system": system,
                 "os": "linux",
                 "architecture": arch,
@@ -88,7 +93,9 @@ def fixtures(root, system):
         )
     cli = root / "noctiforge-cli-archive"
     cli.mkdir()
-    name = "noctiforge-cli-0.1.0-linux-" + system.removesuffix("-linux") + ".tar.gz"
+    name = (
+        f"noctiforge-cli-{VERSION}-linux-" + system.removesuffix("-linux") + ".tar.gz"
+    )
     (cli / name).write_bytes(b"nonexecutable contract-test archive")
     sha = digest((cli / name).read_bytes())
     put_json(
@@ -96,7 +103,7 @@ def fixtures(root, system):
         {
             "schema_version": 1,
             "component": "cli",
-            "version": "0.1.0",
+            "version": VERSION,
             "os": "linux",
             "architecture": system.removesuffix("-linux"),
             "archive": name,
@@ -135,8 +142,7 @@ class CandidateReleaseTests(unittest.TestCase):
             self.env, TEST_SYSTEM=system, FIXTURES=str(source), FAIL_STAGE=failure
         )
         run = subprocess.run(
-            COMMAND
-            + ["native", "--tag", "v0.1.0", "--system", system, "--out", str(out)],
+            COMMAND + ["native", "--tag", TAG, "--system", system, "--out", str(out)],
             cwd=ROOT,
             env=env,
             check=False,
@@ -157,8 +163,8 @@ class CandidateReleaseTests(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         result = json.loads((out / "result.json").read_text())
-        self.assertEqual(result["tag"], "v0.1.0")
-        self.assertEqual(result["version"], "0.1.0")
+        self.assertEqual(result["tag"], TAG)
+        self.assertEqual(result["version"], VERSION)
         self.assertFalse(result["ready_for_promotion"])
 
     def test_native_candidate_retains_exact_archives_and_required_check_outcomes(self):
@@ -198,7 +204,7 @@ class CandidateReleaseTests(unittest.TestCase):
             + [
                 "qualify",
                 "--tag",
-                "v0.1.0",
+                TAG,
                 "--native-root",
                 str(self.work),
                 "--out",
@@ -319,6 +325,7 @@ class CandidateReleaseTests(unittest.TestCase):
             ("e2e-unrelated", "application"),
             ("e2e-unverified", "application"),
             ("e2e-harness", "application"),
+            ("e2e-harness-repository", "application"),
             ("e2e-false-success", "application"),
             ("e2e-incomplete", "application"),
         ):
@@ -357,6 +364,38 @@ class CandidateReleaseTests(unittest.TestCase):
             "checksum mismatch", json.loads((out / "result.json").read_text())["error"]
         )
         self.assertFalse((out / "e2e-candidate.json").exists())
+
+    def test_unbound_native_smokes_cannot_qualify(self):
+        for system in ("x86_64-linux", "aarch64-linux"):
+            run, _ = self.native(system)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        for smoke, changes in (
+            (
+                "artifact-smoke",
+                {"status": "failed", "coverage": "wrong", "candidate": {}},
+            ),
+            (
+                "core-smoke",
+                {
+                    "status": "failed",
+                    "coverage": "wrong",
+                    "candidates": {},
+                    "cliCandidate": {},
+                },
+            ),
+        ):
+            path = self.work / "aarch64-linux" / smoke / "result.json"
+            original = path.read_bytes()
+            for field, value in changes.items():
+                with self.subTest(smoke=smoke, field=field):
+                    report = json.loads(original)
+                    report[field] = value
+                    put_json(path, report)
+                    run, out = self.qualify()
+                    self.assertNotEqual(run.returncode, 0, run.stderr)
+                    self.assertFalse((out / "e2e-candidate.json").exists())
+                    shutil.rmtree(out)
+            path.write_bytes(original)
 
     def test_mismatched_tag_retains_failure_without_preparing_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:

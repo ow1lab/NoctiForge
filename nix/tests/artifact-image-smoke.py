@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import platform
+import signal
 import subprocess
 import time
 import uuid
@@ -86,7 +87,19 @@ def main():
             json.loads(rpc(method, {"digest": digest}).stdout)["content"], validate=True
         )
 
+    def interrupted(signum, _frame):
+        # Block both signals atomically before unwinding so a second cancellation
+        # cannot replace the diagnosed failure or interrupt entry into cleanup.
+        signal.pthread_sigmask(signal.SIG_BLOCK, previous_handlers)
+        raise RuntimeError(f"Artifact image smoke interrupted by signal {signum}")
+
+    previous_handlers = {
+        signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)
+    }
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
     try:
+        for signum in previous_handlers:
+            signal.signal(signum, interrupted)
         candidate = args.image.resolve()
         metadata = json.loads((candidate / "candidate.json").read_text())
         evidence["candidate"] = metadata
@@ -328,31 +341,51 @@ def main():
         evidence["error"] = str(error)
         raise
     finally:
-        cleanup_commands = []
-        for name in containers:
-            try:
-                output = docker("logs", name, check=False)
-                (results / (name + ".log")).write_bytes(output.stdout + output.stderr)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as cleanup_error:
-                evidence.setdefault("cleanupErrors", []).append(str(cleanup_error))
-            cleanup_commands.append(("rm", "--force", name))
-        if network_created:
-            cleanup_commands.append(("network", "rm", token))
-        if loaded:
-            cleanup_commands.append(("image", "rm", image))
-        for command in cleanup_commands:
-            try:
-                docker(*command)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as cleanup_error:
-                evidence.setdefault("cleanupErrors", []).append(str(cleanup_error))
-        if evidence.get("cleanupErrors"):
-            evidence.update(status="failed", stage="cleanup")
-        (results / "result.json").write_text(json.dumps(evidence, indent=2) + "\n")
-        log.close()
-        if evidence.get("cleanupErrors"):
-            raise RuntimeError(
-                "owned container resource cleanup failed; see result.json"
-            )
+        # Parent timeout termination targets the whole process group. Ignore further
+        # cancellation here (and in cleanup children) until evidence is persisted.
+        signal.pthread_sigmask(signal.SIG_BLOCK, previous_handlers)
+        for signum in previous_handlers:
+            signal.signal(signum, signal.SIG_IGN)
+        try:
+            cleanup_commands = []
+            for name in containers:
+                try:
+                    output = docker("logs", name, check=False)
+                    (results / (name + ".log")).write_bytes(
+                        output.stdout + output.stderr
+                    )
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.SubprocessError,
+                ) as cleanup_error:
+                    evidence.setdefault("cleanupErrors", []).append(str(cleanup_error))
+                cleanup_commands.append(("rm", "--force", name))
+            if network_created:
+                cleanup_commands.append(("network", "rm", token))
+            if loaded:
+                cleanup_commands.append(("image", "rm", image))
+            for command in cleanup_commands:
+                try:
+                    docker(*command)
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.SubprocessError,
+                ) as cleanup_error:
+                    evidence.setdefault("cleanupErrors", []).append(str(cleanup_error))
+            if evidence.get("cleanupErrors"):
+                evidence.update(status="failed", stage="cleanup")
+            (results / "result.json").write_text(json.dumps(evidence, indent=2) + "\n")
+            log.close()
+            if evidence.get("cleanupErrors"):
+                raise RuntimeError(
+                    "owned container resource cleanup failed; see result.json"
+                )
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
 
 
 if __name__ == "__main__":
