@@ -41,7 +41,8 @@ async fn cache_round_trips_canonical_yaml_and_empty_blobs_after_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let repository = FilesystemRepository::new(root.to_path_buf()).await.unwrap();
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    assert!(root.join(".repository.lock").is_file());
+    assert!(!root.join("publication").exists());
     let content = Bytes::from_static(b"cached module");
     let expected_manifest = manifest(&content);
     let serialized = serde_yaml::to_string(&expected_manifest).unwrap();

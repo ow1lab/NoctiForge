@@ -6,7 +6,7 @@ use artifact_core::{
 };
 use bytes::Bytes;
 use clap::Args;
-use color_eyre::eyre::{Ok, Result, eyre};
+use color_eyre::eyre::{Ok, Result, WrapErr, eyre};
 use filesystem::FilesystemRepository;
 use tokio::{fs, task};
 
@@ -46,16 +46,27 @@ async fn import_artifact(
     repository: &dyn ArtifactRepository,
 ) -> Result<Digest> {
     let template: ManifestTemplate = if let Some(template) = template {
-        serde_yaml::from_slice(&fs::read(template).await?)
-            .map_err(|_| eyre!("INVALID_ARGUMENT: malformed manifest template"))?
+        let content = fs::read(template).await.wrap_err_with(|| {
+            format!("Failed to read manifest template '{}'", template.display())
+        })?;
+        let parsed: ManifestTemplate = serde_yaml::from_slice(&content).map_err(|_| {
+            eyre!(
+                "INVALID_ARGUMENT: malformed manifest template '{}'",
+                template.display()
+            )
+        })?;
+        if let Some(resources) = &parsed.resources {
+            resources.validate().map_err(|_| {
+                eyre!(
+                    "INVALID_ARGUMENT: malformed artifact resource declaration in '{}'",
+                    template.display()
+                )
+            })?;
+        }
+        parsed
     } else {
         ManifestTemplate::default()
     };
-    if let Some(resources) = &template.resources {
-        resources
-            .validate()
-            .map_err(|_| eyre!("INVALID_ARGUMENT: malformed artifact resource declaration"))?;
-    }
     let started = std::time::Instant::now();
     tracing::info!(path = %path.display(), "Importing artifact");
     let content = compress_file(path).await?;
@@ -79,7 +90,9 @@ async fn import_artifact(
 
 pub async fn compress_file(path: &PathBuf) -> Result<Bytes> {
     tracing::debug!(path = %path.display(), "Reading artifact for import");
-    let content = fs::read(path).await?;
+    let content = fs::read(path)
+        .await
+        .wrap_err_with(|| format!("Failed to read artifact input '{}'", path.display()))?;
 
     task::spawn_blocking(move || {
         let started = std::time::Instant::now();

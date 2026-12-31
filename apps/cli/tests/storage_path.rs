@@ -10,6 +10,8 @@ fn cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cli"));
     command
         .env_remove("NOCTIFORGE_ARTIFACT_ENDPOINT")
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     command
@@ -31,17 +33,31 @@ fn successful_stdout(output: Output) -> Vec<u8> {
     output.stdout
 }
 
-async fn import(root: &Path, wasm: &Path) -> String {
-    let stdout = successful_stdout(
-        output(
-            cli()
-                .arg("--storage-path")
-                .arg(root)
-                .arg("import")
-                .arg(wasm),
-        )
-        .await,
+fn runtime_failure(output: &Output) -> String {
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stdout.is_empty(),
+        "failure must not print a success result"
     );
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!stderr.is_empty(), "failure must explain itself on stderr");
+    stderr
+}
+
+async fn import(root: &Path, wasm: &Path) -> String {
+    let result = output(
+        cli()
+            .arg("--storage-path")
+            .arg(root)
+            .arg("import")
+            .arg(wasm),
+    )
+    .await;
+    assert!(
+        !result.stderr.is_empty(),
+        "import diagnostics belong on stderr"
+    );
+    let stdout = successful_stdout(result);
     let stdout = String::from_utf8(stdout).unwrap();
     assert_eq!(
         stdout.len(),
@@ -104,6 +120,7 @@ async fn storage_path_is_documented_in_public_help() {
     let missing_path = output(cli().arg("--storage-path")).await;
     assert_eq!(missing_path.status.code(), Some(2));
     assert_eq!(missing_path.stdout, Vec::<u8>::new());
+    assert!(String::from_utf8_lossy(&missing_path.stderr).contains("--storage-path"));
 }
 
 #[tokio::test]
@@ -232,11 +249,13 @@ async fn push_publishes_from_selected_repository_and_invoke_caches_in_selected_r
             .arg(root);
         command
     };
-    assert!(!output(&mut push(&empty)).await.status.success());
-    assert_eq!(
-        successful_stdout(output(&mut push(&source)).await),
-        format!("{digest}\n").as_bytes()
+    runtime_failure(&output(&mut push(&empty)).await);
+    let pushed = output(&mut push(&source)).await;
+    assert!(
+        !pushed.stderr.is_empty(),
+        "push diagnostics belong on stderr"
     );
+    assert_eq!(successful_stdout(pushed), format!("{digest}\n").as_bytes());
     assert_eq!(
         successful_stdout(invoke(&cache, &digest, Some(&endpoint)).await),
         b"ok"
@@ -247,9 +266,79 @@ async fn push_publishes_from_selected_repository_and_invoke_caches_in_selected_r
         .unwrap()
         .unwrap()
         .unwrap();
+    // A transport failure must not look like a confirmed remote publication.
+    runtime_failure(&output(&mut push(&source)).await);
     assert_eq!(
         successful_stdout(invoke(&cache, &digest, None).await),
         b"ok"
     );
-    assert!(!invoke(&empty, &digest, None).await.status.success());
+    runtime_failure(&invoke(&empty, &digest, None).await);
+}
+
+#[tokio::test]
+async fn input_failures_identify_the_path_on_stderr_without_a_success_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repository");
+    let missing = directory.path().join("missing input with spaces.wasm");
+    let wasm = write_wasm(directory.path());
+    let digest = "0".repeat(64);
+    for arguments in [
+        vec!["import".to_owned(), missing.display().to_string()],
+        vec![
+            "import".to_owned(),
+            wasm.display().to_string(),
+            "--manifest-template".to_owned(),
+            missing.display().to_string(),
+        ],
+        vec![
+            "invoke".to_owned(),
+            digest.clone(),
+            "{}".to_owned(),
+            "--resource-policy".to_owned(),
+            missing.display().to_string(),
+        ],
+    ] {
+        let result = output(
+            cli()
+                .env("RUST_LOG", "off")
+                .arg("--storage-path")
+                .arg(&root)
+                .args(arguments),
+        )
+        .await;
+        let stderr = runtime_failure(&result);
+        assert!(stderr.contains(&missing.display().to_string()), "{stderr}");
+    }
+
+    let malformed = directory.path().join("malformed configuration.yaml");
+    std::fs::write(&malformed, "[invalid: yaml").unwrap();
+    for arguments in [
+        vec![
+            "import".to_owned(),
+            wasm.display().to_string(),
+            "--manifest-template".to_owned(),
+            malformed.display().to_string(),
+        ],
+        vec![
+            "invoke".to_owned(),
+            digest,
+            "{}".to_owned(),
+            "--resource-policy".to_owned(),
+            malformed.display().to_string(),
+        ],
+    ] {
+        let result = output(
+            cli()
+                .env("RUST_LOG", "off")
+                .arg("--storage-path")
+                .arg(&root)
+                .args(arguments),
+        )
+        .await;
+        let stderr = runtime_failure(&result);
+        assert!(
+            stderr.contains(&malformed.display().to_string()),
+            "{stderr}"
+        );
+    }
 }

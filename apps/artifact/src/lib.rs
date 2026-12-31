@@ -274,7 +274,8 @@ mod tests {
             service.get_blob(request).await.unwrap_err().code(),
             tonic::Code::InvalidArgument
         );
-        assert!(!storage.exists());
+        // Opening the repository creates its coordination file, not its database.
+        assert!(!storage.join("publication").exists());
     }
 
     #[tokio::test]

@@ -97,7 +97,11 @@ async fn upload_clean_download_invoke_and_invoke_offline() {
         matches!(remote.get_manifest(&missing).await, Err(ArtifactError::NotFound(d)) if d == missing)
     );
     assert!(!remote.exist_blob(&missing).await.unwrap());
-    assert!(LocalCleanup::new(local_path).clean(false).unwrap().files > 0);
+    // Destructive cleanup requires every local repository owner to stop first.
+    drop(local);
+    let cleanup = LocalCleanup::new(local_path.clone());
+    assert!(cleanup.clean(false).unwrap().files > 0);
+    let local = Arc::new(FilesystemRepository::new(local_path).await.unwrap());
     assert!(matches!(
         local.get_manifest(&digest).await,
         Err(ArtifactError::NotFound(_))

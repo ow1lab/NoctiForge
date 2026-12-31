@@ -3,12 +3,15 @@
 use std::{io, path::PathBuf};
 
 use rustix::{
-    fd::AsFd,
-    fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat, unlinkat},
+    fd::{AsFd, OwnedFd},
+    fs::{AtFlags, Dir, FileType, Mode, open, openat, statat, unlinkat},
     io::Errno,
 };
 
-use crate::{BLOB_PATH, MANIFEST_PATH, PUBLICATION_PATH};
+use crate::{
+    BLOB_PATH, MANIFEST_PATH, PUBLICATION_PATH,
+    coordination::{RepositoryLock, directory_flags},
+};
 
 /// File counts and logical file bytes removed (or eligible in a dry run).
 ///
@@ -24,8 +27,11 @@ pub struct CleanupReport {
 ///
 /// This module never creates a missing repository or contacts a remote.
 /// Callers are responsible for confirmation and warning users that unpushed
-/// artifacts may be permanently lost. Run cleanup without concurrent repository
-/// users, imports, publication, or invocation; the database must not be open.
+/// artifacts may be permanently lost. Destructive cleanup refuses open repository
+/// users, including outstanding background storage work. Dry-run is an unlocked,
+/// best-effort preview and can change while repository users are active.
+/// Coordination is advisory and assumes a stable, trusted root and lock file;
+/// external filesystem/SQLite clients must not bypass it.
 pub struct LocalCleanup {
     root: PathBuf,
 }
@@ -36,6 +42,30 @@ impl LocalCleanup {
         Self { root }
     }
 
+    /// Checks that destructive cleanup could acquire exclusive access right now.
+    ///
+    /// Never traverses or deletes artifacts, and does not create a missing root.
+    /// The check releases access before returning; it does not authorize later
+    /// deletion without reacquiring exclusive access. An existing root may gain
+    /// its persistent coordination file.
+    ///
+    /// # Errors
+    /// Returns filesystem errors or [`io::ErrorKind::WouldBlock`] for active users.
+    pub fn check_idle(&self) -> io::Result<()> {
+        if let Some(root) = self.open_root()? {
+            let _repository_lock = RepositoryLock::exclusive(&root, &self.root)?;
+        }
+        Ok(())
+    }
+
+    fn open_root(&self) -> io::Result<Option<OwnedFd>> {
+        match open(&self.root, directory_flags(), Mode::empty()) {
+            Ok(root) => Ok(Some(root)),
+            Err(Errno::NOENT) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Removes managed artifacts, or reports them without mutation in a dry run.
     ///
     /// This is a blocking filesystem operation. Async callers should use a
@@ -43,16 +73,20 @@ impl LocalCleanup {
     /// symlinks are never opened, including symlinks at managed directory roots.
     ///
     /// # Errors
-    /// Returns filesystem errors, including a symlink used as repository root.
+    /// Returns filesystem errors, including a symlink used as repository root,
+    /// or [`io::ErrorKind::WouldBlock`] if destructive cleanup finds active users.
     pub fn clean(&self, dry_run: bool) -> io::Result<CleanupReport> {
         tracing::debug!(path = %self.root.display(), dry_run, "Scanning managed artifact storage");
-        let root = match open(&self.root, directory_flags(), Mode::empty()) {
-            Ok(root) => root,
-            Err(Errno::NOENT) => {
-                tracing::debug!(path = %self.root.display(), "Artifact repository does not exist; nothing to clean");
-                return Ok(CleanupReport::default());
-            }
-            Err(error) => return Err(error.into()),
+        let Some(root) = self.open_root()? else {
+            tracing::debug!(path = %self.root.display(), "Artifact repository does not exist; nothing to clean");
+            return Ok(CleanupReport::default());
+        };
+        // Acquire before scanning, and retain ownership through the complete
+        // traversal. A preview deliberately does not exclude repository users.
+        let _repository_lock = if dry_run {
+            None
+        } else {
+            Some(RepositoryLock::exclusive(&root, &self.root)?)
         };
         let mut report = CleanupReport::default();
         for name in [BLOB_PATH, MANIFEST_PATH, PUBLICATION_PATH] {
@@ -73,10 +107,6 @@ impl LocalCleanup {
         }
         Ok(report)
     }
-}
-
-fn directory_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
 fn clean_entry<F: AsFd, P: rustix::path::Arg + Copy>(
