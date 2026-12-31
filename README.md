@@ -43,6 +43,11 @@ nix build --no-link .#checks.x86_64-linux.release-version .#checks.x86_64-linux.
 nix flake check --all-systems --no-build
 ```
 
+Standalone Linux x86-64 and ARM64 CLI candidate archives, checksum verification,
+rebuild commands, and clean native checks are documented in the
+[CLI archive guide](docs/cli-archives.md). These are candidate outputs, not an
+official release publication workflow.
+
 ## Local invocation and artifact caching
 
 The CLI stores artifacts in `/var/lib/noctiforge/cli` (the current user needs

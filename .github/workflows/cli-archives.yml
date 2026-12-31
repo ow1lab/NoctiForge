@@ -1,0 +1,56 @@
+name: CLI archives (candidate only)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-cli-archive:
+    name: Portable CLI / ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            arch: x86_64
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build candidate from pinned inputs
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          set -euo pipefail
+          test "$(nix eval --impure --raw --expr builtins.currentSystem)" = "$SYSTEM"
+          candidate=$(nix build --no-update-lock-file ".#packages.$SYSTEM.noctiforge-cli-archive" --no-link --print-out-paths --print-build-logs)
+          mkdir candidate
+          cp "$candidate"/* candidate/
+          version=$(nix eval --raw ".#packages.$SYSTEM.noctiforge-cli.version")
+          echo "CORE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Run exact candidate natively without Nix or a store
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          bash scripts/smoke-cli-archive.sh candidate "$CORE_VERSION" "$ARCH" 2>&1 | tee cli-archive-smoke.log
+      - name: Retain candidate bytes and native check evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-candidate-${{ matrix.system }}-${{ github.sha }}
+          path: |
+            candidate/
+            cli-archive-smoke.log
+          if-no-files-found: error

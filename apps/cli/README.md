@@ -4,8 +4,12 @@ Import WASM functions, publish artifacts, execute functions locally, and clean t
 local artifact cache. `invoke` uses the worker core and WASM runtime in-process;
 it does not call the worker or scheduler gRPC services.
 
-All commands below run from the workspace root with the repository's Rust
-toolchain. Use `nix develop` if you use the supplied Nix development environment.
+For standalone Linux downloads that need neither Nix nor Rust at runtime, see
+the [CLI archive guide](../../docs/cli-archives.md). Keep the extracted directory
+together and use its `noctiforge` launcher in place of `cargo run -p cli --`.
+
+The development commands below run from the workspace root with the repository's
+Rust toolchain. Use `nix develop` if you use the supplied Nix development environment.
 
 ## Quick start
 
