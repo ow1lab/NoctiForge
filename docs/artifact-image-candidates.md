@@ -70,7 +70,11 @@ not from a new Docker export.
 
 Only trusted clients on `noctiforge-private` should connect to
 `http://noctiforge-artifact:50051`. No port is published above. If a local client
-needs host access, bind only loopback, e.g. `--publish 127.0.0.1:50051:50051`.
+needs host access, create an ordinary owned bridge instead (omit `--internal`)
+and bind only loopback, e.g. `--publish 127.0.0.1:50051:50051`. Internal bridges
+can suppress host port publication, as observed with Docker daemon 28.0.4.
+An ordinary bridge permits outbound traffic; it is not egress isolation. Keep
+membership limited to trusted clients and never publish on a wildcard address.
 The service remains plaintext and unauthenticated: do not expose it publicly.
 The HTTP health/readiness listener **remains loopback-only inside the
 container**. Probe with `docker exec`, not a public port or a wildcard health
@@ -103,8 +107,10 @@ nix run --no-update-lock-file .#artifact-image-smoke -- \
 
 This public seam imports those exact OCI bytes, verifies archive/manifest/config
 identity and native architecture, then runs the real image as an unprivileged
-user with a read-only root and isolated writable storage on an owned internal
-network. It probes existing `/readyz` and `/healthz` **inside** the container,
+user with a read-only root and isolated writable storage on an owned bridge
+network. RPC is published only to a dynamically allocated **host loopback** port;
+health stays on container loopback. This is a private trusted-client boundary,
+not egress isolation. It probes existing `/readyz` and `/healthz` **inside** the container,
 publishes a known Artifact using the checked-in gRPC schema, retries publication,
 and retrieves both Manifest and blob with matching expected SHA-256 digests and
 bytes. It checks unsupported-schema rejection leaves neither new object
@@ -120,6 +126,17 @@ retained with evidence. Use a disposable results directory: the service writes
 as UID 65532, so later removing its nested state may need administrator help.
 An inaccessible daemon or wrong native host is a failed environment prerequisite,
 not a skipped/passing qualification. An image build alone is not smoke evidence.
+
+The command-boundary regression can run without Docker:
+
+```sh
+python3 -m unittest discover -s nix/tests -p test_artifact_image_smoke.py -v
+```
+
+It invokes the public smoke CLI with Docker/Skopeo doubles modeled on the retained
+native port-publication failure, then deliberately stops at loopback readiness.
+It is only a harness regression, **not** image, Docker networking, or RPC
+qualification; both native real-image smoke runs above must still pass.
 
 The **Artifact image candidates** workflow runs this seam on native x86-64 and
 ARM64 hosted runners and retains the exact OCI candidates and evidence as

@@ -26,6 +26,8 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Check smoke harness networking (not image qualification)
+        run: python3 -m unittest discover -s nix/tests -p test_artifact_image_smoke.py -v
       - name: Build exact native OCI candidate
         run: |
           set -o pipefail
