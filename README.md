@@ -9,6 +9,40 @@ Each application has its own setup, usage, configuration, and development guide:
 - [Scheduler](apps/scheduler/README.md): route invocations across registered workers.
 - [Worker](apps/worker/README.md): execute WASM functions through a long-running gRPC service.
 
+## Core release version and tag preflight
+
+The authoritative Core release version is `workspace.package.version` in the
+root `Cargo.toml`. All Core workspace packages inherit it; Nix package metadata
+and executable `--version` reporting consume that same version. To change it,
+edit only that field and refresh the generated workspace entries in `Cargo.lock`
+with `cargo update --workspace --offline`. Commit both files. Do not set
+independent versions in member manifests or Nix expressions.
+Gateway and SDK projects release independently and do not need matching versions.
+
+Validate a proposed tag before any release preparation or publication:
+
+```sh
+nix run .#release-preflight -- v0.1.0
+```
+
+The command accepts exactly one canonical stable tag, `vMAJOR.MINOR.PATCH`, whose
+numeric version equals the authoritative Core version. Leading zeros, prerelease
+and build suffixes, `refs/tags/` prefixes, mismatches and missing/extra arguments
+are rejected with a diagnostic and nonzero exit. Pass the tag name, not a Git ref.
+The preflight needs no GitHub or registry credentials and only validates: it does
+not create tags, upload outputs, or publish anything. Nix may need network access
+to realize its pinned build inputs; acquisition failures are not validation success.
+
+The release-version check observes the four built executables and their package
+metadata; the preflight check exercises acceptance and rejection without
+publication credentials. Both are included in the existing native CI checks on
+Linux x86-64 and ARM64. For a local x86-64 check:
+
+```sh
+nix build --no-link .#checks.x86_64-linux.release-version .#checks.x86_64-linux.release-preflight
+nix flake check --all-systems --no-build
+```
+
 ## Local invocation and artifact caching
 
 The CLI stores artifacts in `/var/lib/noctiforge/cli` (the current user needs

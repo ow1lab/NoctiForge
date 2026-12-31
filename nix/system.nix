@@ -24,6 +24,10 @@
     noctiforge-scheduler = import ./apps/scheduler.nix applicationArgs;
     noctiforge-artifact = import ./apps/artifact.nix applicationArgs;
   };
+  releasePreflight = import ./release-preflight.nix {
+    inherit pkgs;
+    inherit (commonArgs) version;
+  };
   all = pkgs.symlinkJoin {
     name = "noctiforge-all-${commonArgs.version}";
     paths = builtins.attrValues applications;
@@ -43,6 +47,11 @@ in {
     })
     applications
     // {
+      release-preflight = {
+        type = "app";
+        program = lib.getExe releasePreflight;
+        meta.description = "Validate a Core release tag without publishing";
+      };
       default = {
         type = "app";
         program = lib.getExe applications.noctiforge-cli;
@@ -52,6 +61,19 @@ in {
   checks =
     applications
     // {
+      release-version = pkgs.runCommand "noctiforge-release-version-test" {} ''
+        bash ${./tests/release-version.sh} \
+          ${lib.escapeShellArg (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version} \
+          ${applications.noctiforge-cli.version} cli ${lib.getExe applications.noctiforge-cli} \
+          ${applications.noctiforge-worker.version} noctiforge-worker ${lib.getExe applications.noctiforge-worker} \
+          ${applications.noctiforge-scheduler.version} noctiforge-scheduler ${lib.getExe applications.noctiforge-scheduler} \
+          ${applications.noctiforge-artifact.version} artifact ${lib.getExe applications.noctiforge-artifact}
+        touch "$out"
+      '';
+      release-preflight = pkgs.runCommand "noctiforge-release-preflight-test" {} ''
+        bash ${./tests/release-preflight.sh} ${lib.escapeShellArg commonArgs.version} ${lib.getExe releasePreflight}
+        touch "$out"
+      '';
       tests = craneLib.cargoNextest (
         commonArgs
         // {
