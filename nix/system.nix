@@ -28,6 +28,11 @@
     inherit pkgs;
     inherit (commonArgs) version;
   };
+  cliArchive = import ./cli-archive.nix {
+    inherit pkgs system;
+    cli = applications.noctiforge-cli;
+    inherit (commonArgs) version;
+  };
   all = pkgs.symlinkJoin {
     name = "noctiforge-all-${commonArgs.version}";
     paths = builtins.attrValues applications;
@@ -37,6 +42,7 @@ in {
     applications
     // {
       inherit all;
+      noctiforge-cli-archive = cliArchive;
       default = applications.noctiforge-cli;
     };
   apps =
@@ -61,6 +67,11 @@ in {
   checks =
     applications
     // {
+      cli-archive = pkgs.runCommand "noctiforge-cli-archive-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+        bash ${./tests}/cli-archive.sh ${cliArchive} ${lib.escapeShellArg commonArgs.version} \
+          ${if system == "x86_64-linux" then "x86_64" else "aarch64"}
+        touch "$out"
+      '';
       release-version = pkgs.runCommand "noctiforge-release-version-test" {} ''
         bash ${./tests/release-version.sh} \
           ${lib.escapeShellArg (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version} \
