@@ -136,7 +136,9 @@ def main():
         ):
             raise RuntimeError("loaded image version differs from candidate metadata")
         evidence["stage"] = "application"
-        docker("network", "create", "--internal", token)
+        # Internal bridges can suppress host port publication (Docker 28).
+        # Use an owned bridge and publish RPC only on the trusted host's loopback.
+        docker("network", "create", "--driver", "bridge", token)
         network_created = True
         storage = results / "storage"
         storage.mkdir()
