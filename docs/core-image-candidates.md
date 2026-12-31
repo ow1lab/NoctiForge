@@ -99,6 +99,35 @@ this candidate-only workflow has no registry-write permission and is not the
 later publication gate. ARM native Core smoke is not full ARM cross-project E2E.
 Full x86-64 gateway/SDK qualification belongs to the separate E2E project.
 
+## Full x86-64 release-output qualification boundary
+
+Core #49 extends the existing E2E public command with
+`--core-candidate candidate.json`. The [E2E-owned input/result contract](https://github.com/ow1lab/noctiforge-e2e/blob/ca8749ffed386b1ebd9fb1bcb5624a750403c503/docs/core-candidate-qualification.md)
+and [draft E2E PR #8](https://github.com/ow1lab/noctiforge-e2e/pull/8) describe the
+implementation at harness commit `ca8749ffed386b1ebd9fb1bcb5624a750403c503`.
+The descriptor binds a full Core source SHA/version to the original x86-64 CLI
+archive SHA-256 and each service's OCI archive SHA-256/manifest digest, using
+transported candidate directories from the build commands above. Keep the
+metadata/checksum files intact. The harness verifies private copies before use;
+it never rebuilds/substitutes Core executables or re-exports image bytes.
+
+E2E owns SDK/gateway selections, their locked builds and detailed provenance.
+Core supplies only its candidate descriptor and consumes `result.json`: require
+`status: passed`, exact matching `core_candidate` and `verified_candidates`,
+`coverage: x86_64-linux-sdk-http`, harness identity and a retained result/run
+reference. Both `application` and `environment/dependency` failures block
+promotion. Do not copy service orchestration or extension selections into Core.
+An unrelated successful source-only run cannot qualify release candidates.
+
+The local run at this E2E commit verified the retained #46–48 candidate identities
+for Core `16a3b47cec914540c8703b44029949f9cdeceb6b`, then **failed** at the Docker
+environment prerequisite (Unix-socket permission denied); no services started,
+and cleanup completed. Public subprocess success/failure contract tests use
+external command doubles and are not real qualification. A successful real
+SDK-to-HTTP candidate run on a Docker-capable x86-64 host is still required.
+This boundary pointer is not a dependency pin, publication gate, release, or
+claim of ARM64 full E2E/rollout/rollback/offline-cache coverage.
+
 ## Operator example: private networking and persistent isolated storage
 
 With Docker, `skopeo` and `jq` available, import each candidate without fetching
