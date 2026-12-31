@@ -29,7 +29,16 @@
     application = applications.noctiforge-artifact;
     service = "artifact";
   };
+  workerImage = mkServiceImage {
+    application = applications.noctiforge-worker;
+    service = "worker";
+  };
+  schedulerImage = mkServiceImage {
+    application = applications.noctiforge-scheduler;
+    service = "scheduler";
+  };
   artifactImageSmoke = import ./artifact-image-smoke.nix {inherit pkgs;};
+  coreImageSmoke = import ./core-image-smoke.nix {inherit pkgs;};
   releasePreflight = import ./release-preflight.nix {
     inherit pkgs;
     inherit (commonArgs) version;
@@ -50,6 +59,8 @@ in {
       inherit all;
       noctiforge-cli-archive = cliArchive;
       noctiforge-artifact-image = artifactImage;
+      noctiforge-worker-image = workerImage;
+      noctiforge-scheduler-image = schedulerImage;
       default = applications.noctiforge-cli;
     };
   apps =
@@ -64,6 +75,11 @@ in {
         type = "app";
         program = lib.getExe artifactImageSmoke;
         meta.description = "Qualify a native artifact-server OCI candidate with real publication and retrieval";
+      };
+      core-image-smoke = {
+        type = "app";
+        program = lib.getExe coreImageSmoke;
+        meta.description = "Qualify native Core OCI candidates with real distributed invocation";
       };
       release-preflight = {
         type = "app";

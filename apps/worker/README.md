@@ -4,6 +4,9 @@ The worker is a native, long-running transport around the same `worker::Worker`
 used by CLI `invoke`. One resolver, runtime registry and instance pool are created
 at startup and shared by all requests. The CLI still runs entirely locally.
 
+For pinned OCI candidates and native distributed invocation smoke, see the
+[Core image candidate guide](../../docs/core-image-candidates.md).
+
 ## Start
 
 Run commands from the workspace root with the repository's Rust toolchain
