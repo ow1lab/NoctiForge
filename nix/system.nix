@@ -95,6 +95,22 @@ in {
   checks =
     applications
     // {
+      candidate-release-contract = pkgs.runCommand "candidate-release-contract" {
+        nativeBuildInputs = [pkgs.python3 pkgs.skopeo pkgs.bash pkgs.coreutils];
+      } ''
+        mkdir -p source/nix
+        cp -r ${../scripts} source/scripts
+        cp -r ${../tests} source/tests
+        cp -r ${./tests} source/nix/tests
+        cp ${../Cargo.toml} source/Cargo.toml
+        cp ${../Cargo.lock} source/Cargo.lock
+        cp ${../flake.lock} source/flake.lock
+        cp ${../rust-toolchain.toml} source/rust-toolchain.toml
+        chmod -R u+w source
+        cd source
+        python3 -m unittest discover -s tests -v
+        touch "$out"
+      '';
       cli-archive = pkgs.runCommand "noctiforge-cli-archive-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         bash ${./tests}/cli-archive.sh ${cliArchive} ${lib.escapeShellArg commonArgs.version} \
           ${if system == "x86_64-linux" then "x86_64" else "aarch64"}
