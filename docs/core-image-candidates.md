@@ -99,6 +99,13 @@ this candidate-only workflow has no registry-write permission and is not the
 later publication gate. ARM native Core smoke is not full ARM cross-project E2E.
 Full x86-64 gateway/SDK qualification belongs to the separate E2E project.
 
+## Complete version-tag preparation
+
+The [release-candidate workflow](release-candidates.md) consumes these same native
+outputs, verifies both architecture results, assembles byte-preserving local OCI
+indices, and invokes the pinned E2E public API. It retains promotion inputs but
+publishes nothing. The standalone workflows above remain supporting smoke paths.
+
 ## Full x86-64 release-output qualification boundary
 
 Core #49 extends the existing E2E public command with
