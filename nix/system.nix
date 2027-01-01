@@ -96,9 +96,10 @@ in {
     applications
     // {
       candidate-release-contract = pkgs.runCommand "candidate-release-contract" {
-        nativeBuildInputs = [pkgs.python3 pkgs.skopeo pkgs.bash pkgs.coreutils];
+        nativeBuildInputs = [(pkgs.python3.withPackages (ps: [ps.pyyaml])) pkgs.skopeo pkgs.bash pkgs.coreutils];
       } ''
-        mkdir -p source/nix
+        mkdir -p source/nix source/.github
+        cp -r ${../.github/workflows} source/.github/workflows
         cp -r ${../scripts} source/scripts
         cp -r ${../tests} source/tests
         cp -r ${./tests} source/nix/tests

@@ -126,7 +126,9 @@ SDK debug guest builds.
 
 A canonical matching version-tag push runs preparation and qualification, then
 publication only if preflight, **both native jobs**, and the complete qualification
-job succeed. PR and manual-dispatch runs only prepare/qualify; they never publish.
+job succeed. This is the tag-only `Release` workflow; there is no manual trigger.
+PRs and pushes to `main` run only native `CI`, without index assembly,
+cross-project SDK/HTTP qualification or publication.
 Do not create a tag merely to test publication. The tag job downloads its own
 qualification job's immutable Actions artifact ID and checks its SHA/run/attempt
 bindings before any release write. A publication-only retry uses the original
@@ -194,7 +196,7 @@ permission/transport failures are failures, not an excuse to bypass qualificatio
 
 ```sh
 nix build --no-update-lock-file --no-link .#checks.x86_64-linux.candidate-release-contract
-# Or with Python and Skopeo on PATH:
+# Or with Python (PyYAML installed) and Skopeo on PATH:
 python3 -m unittest discover -s tests -v
 ```
 

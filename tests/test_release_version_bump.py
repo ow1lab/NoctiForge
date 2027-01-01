@@ -17,7 +17,7 @@ class ReleaseVersionBumpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary)
             # Same inputs as nix/system.nix's candidate-release-contract check.
-            for directory in ("scripts", "tests", "nix/tests"):
+            for directory in ("scripts", "tests", "nix/tests", ".github/workflows"):
                 shutil.copytree(ROOT / directory, source / directory)
             # Do not recursively run this orchestration test inside its own copy.
             (source / "tests" / Path(__file__).name).unlink()

@@ -2,8 +2,9 @@
 
 The CLI is the only Core executable packaged as a downloadable archive. There
 are no service binary downloads or CLI container images. These outputs and the
-`CLI archives (candidate only)` workflow prepare **candidates**, not official
-GitHub Releases; nothing here tags, publishes, or promotes a release.
+native `CI` checks prepare **test candidates**, not official GitHub Releases.
+Only the tag-only [Release workflow](release-candidates.md) can qualify and
+publish the exact outputs; the local commands here never publish.
 
 ## Build from committed inputs
 
@@ -36,8 +37,8 @@ Keep architecture directories separate when transporting their `SHA256SUMS`
 and `metadata.json`. Copy all three files unchanged to later qualification and
 publication steps. Do not rebuild after qualifying them. Bind these file
 identities to the source revision and check run in the consuming release
-pipeline. The workflow retains files as
-`cli-candidate-<nix-system>-<source-sha>`, together with the native smoke log;
+pipeline. CI retains files under `candidates/cli/` in `ci-<nix-system>` together
+with native smoke logs. Release retains native artifacts as `<nix-system>`;
 failed runs retain diagnostics but are **not** qualified candidates.
 
 ## Verify and use without Nix
@@ -93,7 +94,7 @@ failure to resolve that digest from a different empty repository. The fixture's
 SDK ABI is documented in `nix/tests/fixtures/ok.wat`; its compiled `.wasm` is
 committed so the clean environment needs no guest compiler.
 
-The dedicated workflow executes these checks on `ubuntu-24.04` and
+The shared native matrix in CI and Release executes these checks on `ubuntu-24.04` and
 `ubuntu-24.04-arm`, rejecting runner architecture mismatches. Missing Docker
 access, acquisition failures, and command failures are hard failures, not skips.
 Archive building or cross-building is **not** native execution evidence.

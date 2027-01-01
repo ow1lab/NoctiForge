@@ -92,19 +92,21 @@ not skipped/successful qualification. No fake service, source-binary fallback,
 reflection or log-based success test is used. Image build/help success alone is
 not runtime evidence.
 
-The **Core image candidates** workflow runs this seam on native x86-64 and ARM64
-hosted runners and retains exact candidates, source revision and diagnostics even
-on failure. Both native jobs must pass for subsequent release qualification;
-this candidate-only workflow has no registry-write permission and is not the
-later publication gate. ARM native Core smoke is not full ARM cross-project E2E.
-Full x86-64 gateway/SDK qualification belongs to the separate E2E project.
+The shared native matrix in **CI** and **Release** runs this seam on native
+x86-64 and ARM64 hosted runners and retains exact test candidates, source revision
+and diagnostics even on failure. Native jobs have no registry-write permission.
+Both Release native jobs must pass for its subsequent release qualification;
+ordinary CI does not qualify releases. ARM native Core smoke is not full ARM
+cross-project E2E. Full x86-64 gateway/SDK qualification belongs to the E2E project
+and runs only in the version-tag Release workflow.
 
 ## Complete version-tag preparation
 
-The [release-candidate workflow](release-candidates.md) consumes these same native
+The tag-only [Release workflow](release-candidates.md) consumes its own native
 outputs, verifies both architecture results, assembles byte-preserving local OCI
-indices, and invokes the pinned E2E public API. It retains promotion inputs but
-publishes nothing. The standalone workflows above remain supporting smoke paths.
+indices, and invokes the pinned E2E public API. Qualification retains promotion
+inputs with read-only permissions; only its separately gated publication job may
+publish. There are no separate CLI or image workflows.
 
 ## Full x86-64 release-output qualification boundary
 

@@ -14,6 +14,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"][
     "version"
@@ -150,6 +152,65 @@ class CandidateReleaseTests(unittest.TestCase):
             text=True,
         )
         return run, out
+
+    def test_ci_entrypoint_runs_all_native_checks_without_index_or_e2e(self):
+        workflow = yaml.load(
+            (ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
+        )
+        job = next(iter(workflow["jobs"].values()))
+        step = next(step for step in job["steps"] if "run" in step)
+        retained = next(
+            step["with"]["path"]
+            for step in job["steps"]
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        )
+        (self.work / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+        for entry in job["strategy"]["matrix"]["include"]:
+            system = entry["system"]
+            with self.subTest(system=system):
+                source = self.work / ("fixtures-" + system)
+                fixtures(source, system)
+                run = subprocess.run(
+                    ["bash", "-c", step["run"]],
+                    cwd=self.work,
+                    env=dict(
+                        self.env,
+                        TEST_SYSTEM=system,
+                        FIXTURES=str(source),
+                        **{
+                            name: value.replace("${{ matrix.system }}", system)
+                            for name, value in step["env"].items()
+                        },
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                out = self.work / retained
+                try:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    report = json.loads((out / "result.json").read_text())
+                    self.assertEqual(report["status"], "passed")
+                    self.assertEqual(
+                        set(report["checks"]),
+                        {
+                            "preflight",
+                            "flake",
+                            "checks",
+                            "bundle",
+                            "cli-smoke",
+                            "artifact-smoke",
+                            "core-smoke",
+                        },
+                    )
+                    self.assertTrue(
+                        all(v == "passed" for v in report["checks"].values())
+                    )
+                    self.assertFalse(report["ready_for_promotion"])
+                    self.assertFalse((out / "multiarch").exists())
+                    self.assertFalse((out / "e2e-candidate.json").exists())
+                finally:
+                    shutil.rmtree(out, ignore_errors=True)
 
     def test_pr_preparation_derives_version_without_creating_a_tag(self):
         out = self.work / "preflight"

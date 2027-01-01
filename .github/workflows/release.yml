@@ -1,15 +1,8 @@
-name: Core release (qualified candidates only)
+name: Release
 
 on:
-  pull_request:
   push:
     tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Matching Core version tag to validate (does not create a tag)
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -19,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CANDIDATE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  CANDIDATE_TAG: ${{ github.ref_name }}
 
 jobs:
   preflight:
@@ -35,14 +28,8 @@ jobs:
             experimental-features = nix-command flakes
       - name: Validate version before preparing candidates
         id: preflight
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "$EVENT_NAME" = pull_request ]; then
-            python3 scripts/candidate-release.py preflight --test-candidate --out evidence
-          else
-            python3 scripts/candidate-release.py preflight --tag "$CANDIDATE_TAG" --out evidence
-          fi
+          python3 scripts/candidate-release.py preflight --tag "$CANDIDATE_TAG" --out evidence
           echo "tag=$(jq -er .tag evidence/result.json)" >> "$GITHUB_OUTPUT"
       - name: Retain preflight evidence
         if: always()

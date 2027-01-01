@@ -2,10 +2,16 @@ name: CI
 
 on:
   pull_request:
-  workflow_dispatch:
+  # Feature branches are checked through PRs, not again on every branch push.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -19,24 +25,23 @@ jobs:
           - system: aarch64-linux
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - name: Validate flake outputs for all systems
-        run: nix flake check --all-systems --no-build
-      - name: Build, test, and smoke-test applications
+      - name: Run all native workspace, contract, application and packaging checks
         env:
-          NIX_SYSTEM: ${{ matrix.system }}
-        run: |
-          mapfile -t checks < <(
-            nix eval --json ".#checks.${NIX_SYSTEM}" --apply builtins.attrNames |
-              jq -r --arg system "$NIX_SYSTEM" '.[] | ".#checks.\($system).\(.)"'
-          )
-          test "${#checks[@]}" -gt 0
-          nix build --no-link --print-build-logs "${checks[@]}"
-      - name: Build the application bundle
-        run: nix build .#all --print-build-logs
+          SYSTEM: ${{ matrix.system }}
+        run: python3 scripts/candidate-release.py native --test-candidate --system "$SYSTEM" --out evidence
+      - name: Retain native test diagnostics and internal candidate bytes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-${{ matrix.system }}
+          path: evidence/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7

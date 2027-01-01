@@ -1,14 +1,14 @@
 # Preparing a Core release candidate
 
-The preparation and qualification jobs in `Core release (qualified candidates
-only)` have **contents: read** only: these jobs and the public candidate command
-perform no GitHub Release, registry upload, official version tag, or `latest`
-update. Candidate transport uses this run's Actions artifacts and local OCI
+The preparation and qualification jobs in `Release`
+(`.github/workflows/release.yml`) have **contents: read** only: these jobs and the
+public candidate command perform no GitHub Release, registry upload, official
+version tag, or `latest` update. Candidate transport uses this run's Actions artifacts and local OCI
 layouts, not an official registry. A separate write-permission job may promote
 only a successful **tag-push** candidate; see [Core releases](core-releases.md).
-PR and manual-dispatch runs cannot publish. Use components from the same Core
-release; `v0` is not a cross-release compatibility guarantee. Extensions release
-independently.
+Only version-tag pushes run this workflow; PRs run native CI instead. Use
+components from the same Core release; `v0` is not a cross-release compatibility
+guarantee. Extensions release independently.
 
 ## Public candidate-release command
 
@@ -35,15 +35,34 @@ python3 scripts/candidate-release.py qualify --tag v0.1.0 \
 
 A matching `vMAJOR.MINOR.PATCH` push runs this path automatically. Mismatch,
 prerelease/build suffixes, and malformed tags fail before candidate preparation.
-PRs run the **same path**, with `preflight --test-candidate` deriving a matching
-tag from the authoritative workspace version without creating any Git ref.
-Manual dispatch accepts a tag *string*, also without creating a ref. These are
-safe preparation/test paths, never permission to publish. Only an actual matching
-tag push may reach the separate publication job after the complete gate passes.
-The workflow consumes its own run's outputs, not the older #46–48 artifacts or
-example checksums.
-PR checkout may be a synthetic merge SHA; that exact SHA is recorded, not silently
-relabeled as the PR head.
+Only an actual matching tag push may reach publication after the complete gate
+passes. The workflow consumes its own run's outputs, not the older #46–48
+artifacts or example checksums.
+
+## Ordinary CI: native tests, not release qualification
+
+`CI` (`.github/workflows/ci.yml`) runs on every pull request and pushes to `main`.
+Feature-branch pushes are tested through their PR, not with a duplicate push run;
+branches without a PR do not start CI. Superseded CI runs for the same ref are
+cancelled. Release runs are never cancelled by a newer run.
+
+CI has one native matrix (x86-64 and ARM64), each calling the shared implementation:
+
+```sh
+python3 scripts/candidate-release.py native --test-candidate \
+  --system x86_64-linux --out evidence
+```
+
+`--test-candidate` derives the expected version string without creating a Git tag.
+This runs all flake workspace/contract/application tests, the bundle, and each
+portable CLI, artifact-image and full Core native smoke once per architecture.
+Internal candidate builds support those tests; CI does not assemble multiarch
+indices, invoke cross-project SDK/HTTP E2E, or publish packages/releases. Native
+CI success is not release qualification. CI artifacts `ci-<nix-system>` retain
+native outcomes, logs and test candidates for seven days, not promotion inputs.
+PR checkout may be a synthetic merge SHA; that exact SHA is recorded.
+
+## Native and cross-project release qualification
 
 Native mode runs all existing flake checks (including workspace/package/app,
 version and archive checks), the application bundle, the clean non-Nix portable
@@ -144,7 +163,7 @@ retry rules and non-atomic partial-failure recovery are documented separately.
 
 ```sh
 nix build --no-update-lock-file --no-link .#checks.x86_64-linux.candidate-release-contract
-# Or with Python and Skopeo on PATH:
+# Or with Python (PyYAML installed) and Skopeo on PATH:
 python3 -m unittest discover -s tests -v
 ```
 
@@ -156,6 +175,7 @@ qualification**. They cover successful preparation, mismatched versions, missing
 architecture/checks, dirty source, changed archive bytes, failed checks/CLI/image
 smoke, dependency/environment failures, failed E2E, unrelated/unverified E2E
 outputs and wrong harness identity. Existing real native #46–48 CI evidence is
-supporting coverage, not a new complete release-candidate E2E pass. A fresh PR
-workflow must actually pass the pinned SDK/HTTP candidate invocation before any
-candidate is ready; this implementation alone does not assert that success.
+historical supporting coverage, not a new complete release-candidate E2E pass.
+A fresh version-tag Release run must actually pass the pinned SDK/HTTP candidate
+invocation before any candidate is ready; ordinary CI and this implementation
+alone do not assert that success.
