@@ -24,6 +24,19 @@ compatibility inventory. No mixed-version operation, migration or rollback
 safety is promised. The disposable demo is separate follow-up scope in
 `ow1lab/noctiforge-demo`, not part of Core publication.
 
+## CI and release workflows
+
+- **CI** runs on pull requests and pushes to `main`. One native x86-64/ARM64
+  matrix runs all workspace, contract and application checks plus portable CLI,
+  artifact-image and full Core native smoke. Feature branches are checked through
+  PRs, avoiding duplicate push/PR runs; superseded CI runs are cancelled.
+- **Release** runs only on `v*` tag pushes: fail-closed version preflight, the same
+  native checks, multiarch index assembly and pinned cross-project SDK/HTTP E2E,
+  then publication of the exact qualified bytes. Release runs are not cancelled.
+
+Ordinary CI builds internal test candidates but does not assemble release indices,
+run cross-project qualification or publish. See the [workflow guide](docs/release-candidates.md).
+
 ## Core release version and tag preflight
 
 The authoritative Core release version is `workspace.package.version` in the
@@ -60,8 +73,8 @@ nix flake check --all-systems --no-build
 
 Standalone Linux x86-64 and ARM64 CLI candidate archives, checksum verification,
 rebuild commands, and clean native checks are documented in the
-[CLI archive guide](docs/cli-archives.md). The [candidate workflow](docs/release-candidates.md)
-qualifies those exact bytes before the separate tag-only publication step can run.
+[CLI archive guide](docs/cli-archives.md). The [Release workflow](docs/release-candidates.md)
+qualifies those exact bytes before its tag-only publication step can run.
 
 ## Local invocation and artifact caching
 

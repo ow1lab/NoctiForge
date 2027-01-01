@@ -138,12 +138,13 @@ native port-publication failure, then deliberately stops at loopback readiness.
 It is only a harness regression, **not** image, Docker networking, or RPC
 qualification; both native real-image smoke runs above must still pass.
 
-The **Artifact image candidates** workflow runs this seam on native x86-64 and
-ARM64 hosted runners and retains the exact OCI candidates and evidence as
-short-lived Actions artifacts. Both native results are required inputs for the
-later release gate; this workflow itself is not a publication gate and has no
-registry-write permission. Native ARM smoke is not full ARM E2E coverage. Full
-x86-64 distributed invocation qualification remains with the E2E project.
+The shared native matrix in **CI** and **Release** runs this seam on native
+x86-64 and ARM64 hosted runners and retains the exact OCI test candidates and
+evidence as Actions artifacts. Native jobs have no registry-write permission.
+Both Release native results are required for its later qualification gate;
+ordinary CI never assembles release indices or runs cross-project qualification.
+Native ARM smoke is not full ARM E2E coverage. Full x86-64 SDK/HTTP qualification
+remains with the E2E project and is invoked only by the version-tag Release workflow.
 
 `nix/service-image.nix` is the shared packaging seam for other Core services:
 it packages the existing application closure, version labels and unprivileged
