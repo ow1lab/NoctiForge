@@ -4,6 +4,11 @@ A filesystem-backed repository for NoctiForge artifact blobs and manifests. The
 server stores and serves artifacts; it does not execute functions. The CLI and
 workers can retrieve artifacts from it and cache them locally.
 
+For pinned Nix-built OCI candidates, isolated writable container storage,
+private networking, and native publication/retrieval checks, see
+[Artifact-server OCI candidates](../../docs/artifact-image-candidates.md).
+These local candidates are not official registry releases.
+
 ## Start
 
 Run commands from the workspace root with the repository's Rust toolchain

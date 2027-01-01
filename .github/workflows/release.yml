@@ -1,0 +1,171 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_TAG: ${{ github.ref_name }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.preflight.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Validate version before preparing candidates
+        id: preflight
+        run: |
+          python3 scripts/candidate-release.py preflight --tag "$CANDIDATE_TAG" --out evidence
+          echo "tag=$(jq -er .tag evidence/result.json)" >> "$GITHUB_OUTPUT"
+      - name: Retain preflight evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-preflight
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+  native:
+    needs: preflight
+    env:
+      CANDIDATE_TAG: ${{ needs.preflight.outputs.tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build and check exact native release outputs
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: python3 scripts/candidate-release.py native --tag "$CANDIDATE_TAG" --system "$SYSTEM" --out evidence
+      - name: Retain exact bytes and native outcomes even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: evidence/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
+
+  qualify:
+    needs: [preflight, native]
+    outputs:
+      artifact-id: ${{ steps.retained.outputs.artifact-id }}
+      workflow-reference: ${{ steps.producer.outputs.reference }}
+    env:
+      CANDIDATE_TAG: ${{ needs.preflight.outputs.tag }}
+    if: ${{ always() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Transport this run's non-official native candidates
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: '*-linux'
+          path: incoming
+      - name: Record trusted producing run/attempt for publication retries
+        id: producer
+        run: echo "reference=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Assemble tested indices and invoke pinned E2E public API
+        run: python3 scripts/candidate-release.py qualify --tag "$CANDIDATE_TAG" --native-root incoming --out evidence
+      - name: Retain promotion inputs and bounded qualification evidence
+        id: retained
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
+
+  publish:
+    needs: [preflight, native, qualify]
+    if: ${{ github.repository == 'ow1lab/NoctiForge' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.preflight.result == 'success' && needs.native.result == 'success' && needs.qualify.result == 'success' && needs.qualify.outputs.artifact-id != '' && needs.qualify.outputs.workflow-reference != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      packages: write
+    # Registries do not offer a transaction/CAS across these tags. All authorized
+    # official writers must share this serialization boundary.
+    concurrency:
+      group: core-official-publication
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_TAG: ${{ needs.preflight.outputs.tag }}
+      SOURCE_SHA: ${{ github.sha }}
+      WORKFLOW_REFERENCE: ${{ needs.qualify.outputs.workflow-reference }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Download only this successful qualification job's immutable artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.qualify.outputs.artifact-id }}
+          merge-multiple: true
+          path: candidate
+      - name: Authenticate registry transport (no rebuild)
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/core-registry-auth.json"
+          echo "REGISTRY_AUTH_FILE=$REGISTRY_AUTH_FILE" >> "$GITHUB_ENV"
+          printf '%s' "$GH_TOKEN" | nix shell --no-update-lock-file --inputs-from . nixpkgs#skopeo --command \
+            skopeo login --username "$ACTOR" --password-stdin ghcr.io
+      - name: Reverify gate and promote exact qualified bytes and digests
+        run: |
+          nix shell --no-update-lock-file --inputs-from . nixpkgs#skopeo --command \
+            python3 scripts/publish-release.py --candidate candidate \
+              --tag "$CANDIDATE_TAG" --source-sha "$SOURCE_SHA" \
+              --workflow-reference "$WORKFLOW_REFERENCE" --repository "$GITHUB_REPOSITORY" \
+              --registry-prefix docker://ghcr.io/ow1lab/noctiforge --out publication
+      - name: Retain publication outcome including partial failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: publication/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
+      - name: Remove registry credential file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/core-registry-auth.json"

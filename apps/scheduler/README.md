@@ -9,6 +9,9 @@ maintain another execution pool.
 and unauthenticated. Registration sessions are not authentication credentials.
 Do not expose the service publicly.
 
+For pinned OCI candidates and native distributed invocation smoke, see the
+[Core image candidate guide](../../docs/core-image-candidates.md).
+
 ## Start
 
 Run commands from the workspace root with the repository's Rust toolchain

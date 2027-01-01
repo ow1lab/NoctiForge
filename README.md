@@ -9,6 +9,73 @@ Each application has its own setup, usage, configuration, and development guide:
 - [Scheduler](apps/scheduler/README.md): route invocations across registered workers.
 - [Worker](apps/worker/README.md): execute WASM functions through a long-running gRPC service.
 
+## Core releases and compatibility
+
+See [Core releases](docs/core-releases.md) for standalone CLI downloads and
+checksum verification, versioned/latest multiarchitecture GHCR service images,
+qualification evidence, pinned-source rebuilds and publication recovery. The
+interface is documented; a version is not available until its complete gate
+actually succeeds and publication finishes.
+
+Use components from the **same Core release**. The protocol namespace `v0` alone
+is not a cross-release compatibility guarantee. Gateways/SDKs release
+independently and declare their own support; Core does not maintain their
+compatibility inventory. No mixed-version operation, migration or rollback
+safety is promised. The disposable demo is separate follow-up scope in
+`ow1lab/noctiforge-demo`, not part of Core publication.
+
+## CI and release workflows
+
+- **CI** runs on pull requests and pushes to `main`. One native x86-64/ARM64
+  matrix runs all workspace, contract and application checks plus portable CLI,
+  artifact-image and full Core native smoke. Feature branches are checked through
+  PRs, avoiding duplicate push/PR runs; superseded CI runs are cancelled.
+- **Release** runs only on `v*` tag pushes: fail-closed version preflight, the same
+  native checks, multiarch index assembly and pinned cross-project SDK/HTTP E2E,
+  then publication of the exact qualified bytes. Release runs are not cancelled.
+
+Ordinary CI builds internal test candidates but does not assemble release indices,
+run cross-project qualification or publish. See the [workflow guide](docs/release-candidates.md).
+
+## Core release version and tag preflight
+
+The authoritative Core release version is `workspace.package.version` in the
+root `Cargo.toml`. All Core workspace packages inherit it; Nix package metadata
+and executable `--version` reporting consume that same version. To change it,
+edit only that field and refresh the generated workspace entries in `Cargo.lock`
+with `cargo update --workspace --offline`. Commit both files. Do not set
+independent versions in member manifests or Nix expressions.
+Gateway and SDK projects release independently and do not need matching versions.
+
+Validate a proposed tag before any release preparation or publication:
+
+```sh
+nix run .#release-preflight -- v0.1.0
+```
+
+The command accepts exactly one canonical stable tag, `vMAJOR.MINOR.PATCH`, whose
+numeric version equals the authoritative Core version. Leading zeros, prerelease
+and build suffixes, `refs/tags/` prefixes, mismatches and missing/extra arguments
+are rejected with a diagnostic and nonzero exit. Pass the tag name, not a Git ref.
+The preflight needs no GitHub or registry credentials and only validates: it does
+not create tags, upload outputs, or publish anything. Nix may need network access
+to realize its pinned build inputs; acquisition failures are not validation success.
+
+The release-version check observes the four built executables and their package
+metadata; the preflight check exercises acceptance and rejection without
+publication credentials. Both are included in the existing native CI checks on
+Linux x86-64 and ARM64. For a local x86-64 check:
+
+```sh
+nix build --no-link .#checks.x86_64-linux.release-version .#checks.x86_64-linux.release-preflight
+nix flake check --all-systems --no-build
+```
+
+Standalone Linux x86-64 and ARM64 CLI candidate archives, checksum verification,
+rebuild commands, and clean native checks are documented in the
+[CLI archive guide](docs/cli-archives.md). The [Release workflow](docs/release-candidates.md)
+qualifies those exact bytes before its tag-only publication step can run.
+
 ## Local invocation and artifact caching
 
 The CLI stores artifacts in `/var/lib/noctiforge/cli` (the current user needs
